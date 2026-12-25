@@ -28,6 +28,7 @@ import panelarr.mihonsource.extension.ExtensionIcons
 import panelarr.mihonsource.extension.ExtensionInstaller
 import panelarr.mihonsource.extension.ExtensionListener
 import panelarr.mihonsource.extension.ExtensionManager
+import panelarr.mihonsource.extension.ExtensionSourceFinder
 import panelarr.mihonsource.extension.HostedSource
 import panelarr.mihonsource.healthcheck.healthcheck
 import panelarr.mihonsource.healthcheck.healthcheckUrl
@@ -95,6 +96,9 @@ class Application(
     /** Keeps `CookieManager` in each source's own jar while a browser is configured. */
     private val cookieStores: WebCookieStores?
 
+    /** Finds the source behind a WebView or `CookieManager` used on a thread of the extension's own. */
+    private val sourceFinder: ExtensionSourceFinder?
+
     /** Identifies this run of the service (Health.instance_id). */
     val instanceId: String =
         java.util.UUID
@@ -133,6 +137,8 @@ class Application(
         AndroidHost.cookieStores = cookieStores
 
         extensions = ExtensionManager(dataDir.resolve("extensions"), MihonInstantiator(), transform = DateFormatRewriter::rewrite)
+        sourceFinder = webView?.let { ExtensionSourceFinder(extensions) }
+        AndroidHost.sourceFinder = sourceFinder
         val installer =
             ExtensionInstaller(extensions, Downloader(), config.maxExtensionBytes) { sourceIds ->
                 sourceIds.forEach { id ->
@@ -260,6 +266,7 @@ class Application(
         extensions.close()
         if (AndroidHost.webViewProvider === webViewProvider) AndroidHost.webViewProvider = null
         if (AndroidHost.cookieStores === cookieStores) AndroidHost.cookieStores = null
+        if (AndroidHost.sourceFinder === sourceFinder) AndroidHost.sourceFinder = null
         webView?.close()
         scope.cancel()
     }

@@ -9,6 +9,11 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -30,6 +35,7 @@ import panelarr.mihonsource.fixtures.FakeSite
 import panelarr.mihonsource.fixtures.HeadlessChromium
 import panelarr.mihonsource.network.EffectiveProfile
 import panelarr.mihonsource.network.FileCookieJar
+import panelarr.mihonsource.network.JarCookieStore
 import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
@@ -199,6 +205,105 @@ class SourceContextsChromiumTest {
         assertNull(cookieHeader("/echo"), "source B's load sent no cookie")
         assertEquals("\"\"", evaluate(view, "document.cookie"))
         assertTrue(b.all().isEmpty(), "source B's jar got nothing of source A's")
+    }
+
+    private fun jarValue(
+        jar: FileCookieJar,
+        name: String,
+    ): String? = jar.all().singleOrNull { it.name == name }?.value
+
+    private fun received(cookie: String): Cookie = Cookie.parse(site.baseUrl.toHttpUrl(), cookie)!!
+
+    /** Destroys [view] and waits until its page, and so its last cookie sync, is done. */
+    private fun close(view: WebView) {
+        val open = browser.openPages()
+        Handler(Looper.getMainLooper()).post { view.destroy() }
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(LOAD_SECONDS)
+        while (browser.openPages() >= open) {
+            if (System.nanoTime() > deadline) fail("the page didn't close")
+            Thread.sleep(20)
+        }
+    }
+
+    @Test
+    fun `a cookie the HTTP client renewed while a view is open isn't replaced by the browser's old one`(
+        @TempDir dir: Path,
+    ) {
+        val jar = source(40, dir)
+        jar.merge(listOf(received("session=old; Path=/"), received("other=1; Path=/")))
+        val view = load(40, "${site.baseUrl}/echo")
+        jar.saveFromResponse(site.baseUrl.toHttpUrl(), listOf(received("session=ROTATED; Path=/")))
+        assertEquals("2", evaluate(view, "1 + 1"))
+        assertEquals("ROTATED", jarValue(jar, "session"), "after a script")
+        // What a script does change still reaches the jar, and only that; what it deletes leaves it.
+        evaluate(view, "document.cookie = 'mine=2; path=/'; document.cookie = 'other=; path=/; max-age=0'")
+        assertEquals(mapOf("session" to "ROTATED", "mine" to "2"), jar.all().associate { it.name to it.value })
+        close(view)
+        assertEquals("ROTATED", jarValue(jar, "session"), "after destroy")
+
+        // The same context's next load sends the new value, once.
+        load(40, "${site.baseUrl}/echo")
+        assertEquals(setOf("session=ROTATED", "mine=2"), cookieHeader("/echo").orEmpty().split("; ").toSet())
+        assertEquals("ROTATED", jarValue(jar, "session"), "after the next load")
+    }
+
+    @Test
+    fun `cookies the extension removes are gone from the next load and stay out of the jar`(
+        @TempDir dir: Path,
+    ) {
+        val jar = source(41, dir)
+        jar.merge(listOf(received("a=1; Path=/"), received("b=2; Path=/deep")))
+        val view = load(41, "${site.baseUrl}/set")
+        assertEquals(setOf("a", "b", "fromHeader", "fromPage"), jar.all().map { it.name }.toSet())
+        JarCookieStore { jar }.removeAllCookies()
+        evaluate(view, "1")
+        assertTrue(jar.all().isEmpty(), "a script's sync brings none back")
+
+        jar.merge(listOf(received("fresh=3; Path=/")))
+        load(41, "${site.baseUrl}/echo")
+        assertEquals("fresh=3", cookieHeader("/echo"))
+        assertEquals(listOf("fresh"), jar.all().map { it.name })
+    }
+
+    @Test
+    fun `a cookie keeps its SameSite through the jar, its file and a new context`(
+        @TempDir dir: Path,
+    ) {
+        val jar = source(42, dir)
+        // Secure cookies are fine on 127.0.0.1, which Chromium trusts like https.
+        val view = load(42, "${site.baseUrl}/echo")
+        evaluate(view, "document.cookie = 'embed=1; path=/; SameSite=None; Secure'; document.cookie = 'strict=1; path=/; SameSite=Strict'")
+        assertEquals(mapOf("embed" to "None", "strict" to "Strict"), jar.all().associate { it.name to it.sameSite })
+        close(view)
+
+        // Another source stands in for the same one after its context closed and the service restarted.
+        settings[43] = settings.getValue(42).copy(jar = FileCookieJar(dir.resolve("cookies-42.json")))
+        load(43, "${site.baseUrl}/echo")
+        assertEquals(mapOf("embed" to "None", "strict" to "Strict"), browserSameSite("source-43"))
+    }
+
+    /** Name to SameSite of the cookies in [contextKey]'s context, as the browser has them. */
+    private fun browserSameSite(contextKey: String): Map<String, String?> =
+        runBlocking {
+            browser.withPage(contextKey) { page ->
+                val params = buildJsonObject { put("browserContextId", JsonPrimitive(page.browserContextId)) }
+                page.sendToBrowser("Storage.getCookies", params).getValue("cookies").jsonArray.associate {
+                    it.jsonObject.string("name")!! to it.jsonObject.string("sameSite")
+                }
+            }
+        }
+
+    @Test
+    fun `a source with a proxy uses it for loopback addresses too`(
+        @TempDir dir: Path,
+    ) {
+        TestProxy().use { proxy ->
+            source(22, dir, EffectiveProfile.Proxy(java.net.Proxy.Type.HTTP, "127.0.0.1", proxy.port, null, null))
+            val before = site.requests.size
+            val view = load(22, "${site.baseUrl}/echo")
+            assertEquals("\"Proxied\"", evaluate(view, "document.title"))
+            assertEquals(before, site.requests.size, "nothing reached the site directly")
+        }
     }
 
     @Test

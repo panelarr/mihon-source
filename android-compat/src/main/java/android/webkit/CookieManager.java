@@ -17,8 +17,8 @@ import panelarr.mihonsource.compat.WebCookieStores;
 /**
  * Android's CookieManager. Code working for a source ({@link SourceCaller}) uses that source's
  * own store when the host provides one ({@link AndroidHost#getCookieStores()}), so one source's
- * cookies never reach another. Anything else uses an in-memory store shared by the whole
- * process. Cookies follow the usual domain, path, expiry and secure rules. Every
+ * cookies never reach another; code whose source can't be told finds no cookies and can store
+ * none. Without such stores everything uses one in-memory store shared by the whole process. Cookies follow the usual domain, path, expiry and secure rules. Every
  * {@link #setCookie} into the shared store is also passed to
  * {@link AndroidHost#getCookieListener()}.
  */
@@ -74,13 +74,12 @@ public abstract class CookieManager {
         private volatile boolean accept = true;
 
         private WebCookieStore store() {
-            Long sourceId = SourceCaller.current();
             WebCookieStores stores = AndroidHost.INSTANCE.getCookieStores();
-            if (sourceId != null && stores != null) {
-                WebCookieStore own = stores.forSource(sourceId);
-                if (own != null) return own;
-            }
-            return shared;
+            if (stores == null) return shared;
+            Long sourceId = SourceCaller.identify();
+            if (sourceId == null) return NoCookieStore.INSTANCE;
+            WebCookieStore own = stores.forSource(sourceId);
+            return own != null ? own : shared;
         }
 
         @Override
@@ -152,6 +151,39 @@ public abstract class CookieManager {
         /** The host's stores write through; the shared one lives in memory only. */
         @Override
         public void flush() {}
+    }
+
+    /** For code whose source can't be told: always empty, and refuses every cookie. */
+    private enum NoCookieStore implements WebCookieStore {
+        INSTANCE;
+
+        @Override
+        public boolean setCookie(String url, String value) {
+            return false;
+        }
+
+        @Override
+        public String getCookie(String url) {
+            return null;
+        }
+
+        @Override
+        public boolean removeSessionCookies() {
+            return false;
+        }
+
+        @Override
+        public boolean removeAllCookies() {
+            return false;
+        }
+
+        @Override
+        public void removeExpiredCookies() {}
+
+        @Override
+        public boolean hasCookies() {
+            return false;
+        }
     }
 
     /** The process-wide store: in memory only. */

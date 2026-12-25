@@ -24,6 +24,14 @@ object SourceCaller {
     @JvmStatic
     fun current(): Long? = current.get()
 
+    /**
+     * [current], or on a thread the host doesn't know, the source [AndroidHost.sourceFinder]
+     * finds. Null when it can't tell: never guess then, as a wrong source would get another's
+     * cookies and proxy.
+     */
+    @JvmStatic
+    fun identify(): Long? = current() ?: AndroidHost.sourceFinder?.find()
+
     /** Runs [block] as working for [sourceId] (null: for no source), then restores the previous value. */
     @JvmStatic
     fun <T> with(

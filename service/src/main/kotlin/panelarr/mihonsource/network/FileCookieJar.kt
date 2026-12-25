@@ -26,6 +26,7 @@ class FileCookieJar(
             .mapNotNull { it.toCookie() }
             .filter { it.expiresAt > now() }
             .toMutableList()
+    private var discarded = false
 
     @Synchronized
     override fun saveFromResponse(
@@ -109,7 +110,17 @@ class FileCookieJar(
         persist()
     }
 
-    private fun persist() = store.write(cookies.map(StoredCookie::of))
+    /** Empties the jar and deletes its file for good: whoever still holds the jar can't write it again. */
+    @Synchronized
+    fun discard() {
+        discarded = true
+        cookies.clear()
+        store.delete()
+    }
+
+    private fun persist() {
+        if (!discarded) store.write(cookies.map(StoredCookie::of))
+    }
 
     @Serializable
     private data class StoredCookie(
@@ -122,6 +133,7 @@ class FileCookieJar(
         val httpOnly: Boolean,
         val hostOnly: Boolean,
         val persistent: Boolean,
+        val sameSite: String? = null,
     ) {
         fun toCookie(): Cookie? =
             runCatching {
@@ -135,6 +147,7 @@ class FileCookieJar(
                         if (hostOnly) hostOnlyDomain(domain) else domain(domain)
                         if (secure) secure()
                         if (httpOnly) httpOnly()
+                        this@StoredCookie.sameSite?.let(::sameSite)
                     }.build()
             }.getOrNull()
 
@@ -150,6 +163,7 @@ class FileCookieJar(
                     httpOnly = cookie.httpOnly,
                     hostOnly = cookie.hostOnly,
                     persistent = cookie.persistent,
+                    sameSite = cookie.sameSite,
                 )
         }
     }

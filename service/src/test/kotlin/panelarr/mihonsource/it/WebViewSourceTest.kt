@@ -11,7 +11,11 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.io.TempDir
 import panelarr.mihon.v1.CheckStep
+import panelarr.mihon.v1.assignProfileRequest
 import panelarr.mihon.v1.checkSourcesRequest
+import panelarr.mihon.v1.networkProfile
+import panelarr.mihon.v1.proxy
+import panelarr.mihon.v1.putProfileRequest
 import panelarr.mihonsource.compat.check.CompatCheck
 import panelarr.mihonsource.compat.check.Options
 import panelarr.mihonsource.compat.check.Status
@@ -147,6 +151,54 @@ class WebViewSourceTest {
             }
         assertEquals(listOf("Found: Web 1 A"), found.seriesList.map { it.title })
     }
+
+    @Test
+    fun `a WebView made on a thread of the extension's own still goes through the source's proxy`() {
+        // The "proxy" is another test site: plain-HTTP proxying sends it the full target URL.
+        FakeSite().use { proxySite ->
+            runBlocking {
+                service.integrations.putProfile(
+                    putProfileRequest {
+                        profile =
+                            networkProfile {
+                                this.id = "proxied"
+                                name = "Proxied"
+                                proxy = proxy { url = proxySite.baseUrl }
+                            }
+                    },
+                )
+            }
+            assign("proxied")
+            try {
+                val direct = site.requestsTo("/web/search").size
+                val found =
+                    runBlocking {
+                        api.search(
+                            searchRequest {
+                                sourceId = id
+                                query = "own thread"
+                                page = 1
+                            },
+                        )
+                    }
+                assertEquals(listOf("Found: own thread"), found.seriesList.map { it.title })
+                assertEquals(1, proxySite.requestsTo("/web/search").size)
+                assertEquals(direct, site.requestsTo("/web/search").size, "nothing went to the site directly")
+            } finally {
+                assign("")
+            }
+        }
+    }
+
+    private fun assign(profile: String) =
+        runBlocking {
+            service.integrations.assignProfile(
+                assignProfileRequest {
+                    sourceId = id
+                    profileId = profile
+                },
+            )
+        }
 
     @Test
     fun `details use extra headers and a script the extension serves`() {

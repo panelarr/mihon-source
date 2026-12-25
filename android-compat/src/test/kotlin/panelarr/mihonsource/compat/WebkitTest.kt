@@ -25,6 +25,7 @@ class WebkitTest {
         AndroidHost.webViewProvider = null
         AndroidHost.cookieListener = null
         AndroidHost.cookieStores = null
+        AndroidHost.sourceFinder = null
         CookieManager.getInstance().removeAllCookies(null)
     }
 
@@ -261,7 +262,7 @@ class WebkitTest {
     }
 
     @Test
-    fun `code working for a source uses that source's store, and other code the shared one`() {
+    fun `code working for a source uses that source's store, and code of no known source none`() {
         val a = RecordingStore()
         val b = RecordingStore()
         AndroidHost.cookieStores = WebCookieStores { id -> mapOf(1L to a, 2L to b)[id] }
@@ -269,11 +270,20 @@ class WebkitTest {
 
         SourceCaller.with(1L) { manager.setCookie("https://example.org/", "token=a") }
         SourceCaller.with(2L) { manager.setCookie("https://example.org/", "token=b") }
-        manager.setCookie("https://example.org/", "token=shared")
+        SourceCaller.with(3L) { manager.setCookie("https://example.org/", "token=shared") }
+        var stored: Boolean? = null
+        manager.setCookie("https://example.org/", "token=nobody") { stored = it }
 
         assertEquals("token=a", SourceCaller.with(1L) { manager.getCookie("https://example.org/") })
         assertEquals("token=b", SourceCaller.with(2L) { manager.getCookie("https://example.org/") })
-        assertEquals("token=shared", manager.getCookie("https://example.org/"))
+        // Sources nobody can tell apart mustn't share cookies: nothing is stored or found.
+        assertEquals(false, stored)
+        assertNull(manager.getCookie("https://example.org/"))
+        assertFalse(manager.hasCookies())
+        // Unless the host can find the source another way.
+        AndroidHost.sourceFinder = SourceFinder { 2L }
+        assertEquals("token=b", manager.getCookie("https://example.org/"))
+        AndroidHost.sourceFinder = null
         // A source the host has no store for uses the shared one.
         assertEquals("token=shared", SourceCaller.with(3L) { manager.getCookie("https://example.org/") })
 
@@ -281,7 +291,7 @@ class WebkitTest {
         SourceCaller.with(1L) { manager.removeAllCookies(null) }
         assertFalse(a.hasCookies())
         assertTrue(b.hasCookies())
-        assertTrue(manager.hasCookies())
+        assertTrue(SourceCaller.with(3L) { manager.hasCookies() })
 
         // Refused cookies stay refused, whichever the store.
         manager.setAcceptCookie(false)

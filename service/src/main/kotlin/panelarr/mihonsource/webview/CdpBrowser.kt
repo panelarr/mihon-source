@@ -6,7 +6,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -63,6 +65,7 @@ class CdpBrowser(
     ) {
         @Volatile var lastUsed: Instant = Instant.EPOCH
         val users = AtomicInteger()
+        val cookies = ContextCookies()
     }
 
     private val log = LoggerFactory.getLogger(CdpBrowser::class.java)
@@ -245,7 +248,7 @@ class CdpBrowser(
     ): Pair<Context?, CdpPage> {
         val context = contextKey?.let { acquireContext(connection, it, proxyServer) }
         try {
-            return context to openPage(connection, context?.id)
+            return context to openPage(connection, context)
         } catch (
             @Suppress("TooGenericExceptionCaught") e: Exception,
         ) {
@@ -393,10 +396,17 @@ class CdpBrowser(
                         buildJsonObject {
                             // The browser disposes the context itself if this connection drops.
                             put("disposeOnDetach", JsonPrimitive(true))
-                            proxyServer?.let { put("proxyServer", JsonPrimitive(it)) }
+                            proxyServer?.let {
+                                put("proxyServer", JsonPrimitive(it))
+                                // Chromium goes to loopback addresses directly unless told not to; the source's HTTP client doesn't.
+                                put("proxyBypassList", JsonPrimitive("<-loopback>"))
+                            }
                         }
-                    val id = connection.send("Target.createBrowserContext", params).required("browserContextId")
-                    Context(id, connection).also { contexts[key] = it }
+                    // To its end even when cancelled: the browser makes the context anyway, and one kept here is closed when idle.
+                    withContext(NonCancellable) {
+                        val id = connection.send("Target.createBrowserContext", params).required("browserContextId")
+                        Context(id, connection).also { contexts[key] = it }
+                    }
                 }
             context.users.incrementAndGet()
             context.lastUsed = now()
@@ -405,16 +415,20 @@ class CdpBrowser(
 
     private suspend fun openPage(
         connection: CdpConnection,
-        contextId: String?,
+        context: Context?,
     ): CdpPage {
+        currentCoroutineContext().ensureActive()
+        // To its end even when cancelled: the browser opens the tab anyway, and only its id lets us close it.
         val created =
-            connection.send(
-                "Target.createTarget",
-                buildJsonObject {
-                    put("url", JsonPrimitive("about:blank"))
-                    contextId?.let { put("browserContextId", JsonPrimitive(it)) }
-                },
-            )
+            withContext(NonCancellable) {
+                connection.send(
+                    "Target.createTarget",
+                    buildJsonObject {
+                        put("url", JsonPrimitive("about:blank"))
+                        context?.let { put("browserContextId", JsonPrimitive(it.id)) }
+                    },
+                )
+            }
         val targetId = created.required("targetId")
         var ready = false
         try {
@@ -427,7 +441,9 @@ class CdpBrowser(
                     },
                 )
             val page =
-                CdpPage(connection, targetId, attached.required("sessionId"), contextId, config.loadTimeout) { metrics?.webViewLoad(it) }
+                CdpPage(connection, targetId, attached.required("sessionId"), context?.id, config.loadTimeout, context?.cookies) {
+                    metrics?.webViewLoad(it)
+                }
             page.send("Page.enable")
             ready = true
             return page

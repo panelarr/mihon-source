@@ -75,7 +75,8 @@ class MihonSources(
             if (e is VirtualMachineError && e !is OutOfMemoryError && e !is StackOverflowError) throw e
             // The caller was cancelled (not a call timeout): that isn't the source's failure.
             currentCoroutineContext().ensureActive()
-            val outage = webViewOutage(source.id, started)
+            // Noted per source, so it may be another call's: a failure the site itself answered with is never one.
+            val outage = if (SourceErrors.siteAnswered(e)) null else webViewOutage(source.id, started)
             val status = if (outage != null) SourceErrors.webViewUnavailable(outage) else SourceErrors.toStatus(e, source.id)
             metrics?.sourceCall(source.id, operation, SourceErrors.outcome(status), Duration.ofNanos(System.nanoTime() - started))
             throw status

@@ -131,6 +131,9 @@ object SourceErrors {
             metadata = mapOf(DETAIL to WEBVIEW_UNAVAILABLE),
         )
 
+    /** Whether [error] is the site's own answer (an HTTP error or a challenge), which no browser outage explains. */
+    fun siteAnswered(error: Throwable): Boolean = rootCause(error).let { it is HttpException || it is ChallengeException }
+
     fun notFound(message: String): StatusException = status(Code.NOT_FOUND, "NOT_FOUND", message)
 
     fun unsupported(message: String): StatusException = status(Code.UNIMPLEMENTED, "UNSUPPORTED", message)

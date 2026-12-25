@@ -17,6 +17,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -45,7 +46,8 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Backs every `android.webkit.WebView` with a page in the optional browser. A WebView made
  * while working for a source ([SourceCaller]) uses that source's browser context, proxy, user
- * agent and cookie jar ([sources]); one made for no known source gets a context of its own.
+ * agent and cookie jar ([sources]). One whose source can't be told loads nothing: it might
+ * otherwise miss the source's proxy. Only without [sources] do views get contexts of their own.
  */
 class CdpWebViewProvider(
     private val browser: CdpBrowser,
@@ -56,15 +58,18 @@ class CdpWebViewProvider(
 ) : WebViewProvider {
     private val ids = AtomicLong()
 
-    override fun create(view: WebView): WebViewEngine =
-        CdpWebView(
+    override fun create(view: WebView): WebViewEngine {
+        val source = sources?.let { found -> SourceCaller.identify()?.let { CdpWebView.Owner(it, found) } }
+        return CdpWebView(
             view,
             browser,
             "webview-${ids.incrementAndGet()}",
             config.loadTimeout,
-            source = sources?.let { found -> SourceCaller.current()?.let { CdpWebView.Owner(it, found) } },
+            source = source,
+            unidentified = sources != null && source == null,
             outages = outages,
         )
+    }
 }
 
 /**
@@ -90,10 +95,12 @@ class CdpWebViewProvider(
  * **Contexts.** A view made for a source opens its pages in that source's browser context,
  * which all its views share and which the browser closes when idle: created with the profile's
  * proxy, given the source's user agent unless the extension sets its own, and kept in step with
- * the source's cookie jar (the jar goes in before each load, the context's cookies come back
- * after loads and scripts). Loads of one host in one context take turns ([HostGates.coalesced]).
- * A view for no known source gets a context of its own, closed with its page, whose cookies go
- * through `CookieManager`'s shared store as before.
+ * the source's cookie jar ([JarCookieSync]: before each load, and after loads and scripts).
+ * Loads of one host in one context take turns ([HostGates]), and a load waits for its turn
+ * without a page, so waiting loads can't use up the pages other sources need. A load also gets
+ * a new page when the source's proxy or jar changed since the page opened. A view whose source
+ * can't be told ([unidentified]) loads nothing. A view with neither gets a context of its own,
+ * closed with its page, whose cookies go through `CookieManager`'s shared store.
  *
  * The page opens on the first command and closes on [destroy]. A view left idle for
  * [idleLimit] gives its page back; the next command opens a fresh one.
@@ -107,6 +114,8 @@ internal class CdpWebView(
     private val main: Handler = Handler(Looper.getMainLooper()),
     /** The source the view works for, or null for none. */
     private val source: Owner? = null,
+    /** Whether the view belongs to some source, but nobody can tell which. */
+    private val unidentified: Boolean = false,
     private val outages: WebViewOutages? = null,
 ) : WebViewEngine {
     /** The source a view works for, and where its settings come from. */
@@ -125,6 +134,16 @@ internal class CdpWebView(
     ) {
         /** A context for one view only, closed with its page. */
         val ownContext: Boolean get() = cookies == null
+
+        /** Whether a page opened for this binding still serves [other]: same proxy, credentials and jar. */
+        fun sameAs(other: Binding): Boolean =
+            contextKey == other.contextKey && proxyCredentials == other.proxyCredentials && cookies?.jar === other.cookies?.jar
+
+        /** The turn a load of [url] needs: one for each host of a source's context. Null when it needs none. */
+        fun turnKey(url: String?): String? {
+            val host = url?.takeIf(::isHttp)?.toHttpUrlOrNull()?.host
+            return if (host == null || ownContext) null else "$contextKey $host"
+        }
     }
 
     private sealed interface Command
@@ -163,11 +182,17 @@ internal class CdpWebView(
     )
 
     private val log = LoggerFactory.getLogger(CdpWebView::class.java)
-    private val scope = CoroutineScope(SupervisorJob() + WebViewDispatchers.cdp + CoroutineName("webview-$contextKey"))
+    private val scope =
+        CoroutineScope(
+            // The source goes along to every thread, so extension code the view calls works for it too.
+            SupervisorJob() + WebViewDispatchers.cdp + CoroutineName("webview-$contextKey") + SourceCaller.element(source?.sourceId),
+        )
     private val commands = Channel<Command>(Channel.UNLIMITED)
     private val bridges = ConcurrentHashMap<String, JsBridge>()
 
     @Volatile private var destroyed = false
+
+    private val turns = LoadTurns(browser.gates)
 
     /** The last load the extension asked for, so [reload] repeats its headers and document. */
     @Volatile private var lastLoad: Load? = null
@@ -252,18 +277,31 @@ internal class CdpWebView(
     }
 
     private fun queue(command: Command) {
-        if (!destroyed) commands.trySend(command)
+        if (destroyed) return
+        // Before it's sent: once it is, the load waiting may be this one.
+        if (command is Load || command is Stop) turns.replace(command)
+        commands.trySend(command)
     }
 
     /** Opens a page for the first command and serves commands until destroyed, reopening after idle closes. */
     private suspend fun run() {
+        // A load the last page couldn't take.
+        var carried: Load? = null
         while (true) {
-            val first = commands.receiveCatching().getOrNull() ?: return
+            val first = carried ?: commands.receiveCatching().getOrNull() ?: return
+            carried = null
+            var turn: HostGates.Turn? = null
             var session: Session? = null
             var binding: Binding? = null
             try {
                 val bound = bind().also { binding = it }
-                browser.withPage(bound.contextKey, bound.proxyServer) { page -> Session(page, bound).also { session = it }.serve(first) }
+                val key = bound.turnKey((first as? Load)?.url)
+                if (key != null) turn = turns.await(key, first) ?: continue
+                val held = turn
+                carried =
+                    browser.withPage(bound.contextKey, bound.proxyServer) { page ->
+                        Session(page, bound).also { session = it }.serve(first, held)
+                    }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: WebViewException) {
@@ -277,6 +315,7 @@ internal class CdpWebView(
                 log.error("A WebView's page failed: {}", e.javaClass.name)
                 failPending(first.takeIf { session == null }, "the WebView failed")
             } finally {
+                turn?.close()
                 // A source's context outlives its views (the browser closes it when idle); a view's own doesn't.
                 binding?.takeIf { it.ownContext }?.let {
                     withContext(
@@ -289,6 +328,12 @@ internal class CdpWebView(
 
     /** Where the next page opens, from the source's settings as they are now. */
     private fun bind(): Binding {
+        if (unidentified) {
+            throw WebViewSettingsException(
+                "can't tell which source this WebView works for, so its proxy and cookies are unknown: it was made outside a source's " +
+                    "call, or on a thread of the extension's own while the extension has several sources",
+            )
+        }
         val owner = source ?: return Binding(contextKey)
         val settings = owner.sources.settings(owner.sourceId)
         val proxy = settings.proxy
@@ -373,15 +418,22 @@ internal class CdpWebView(
 
         @Volatile private var lastActivity = System.nanoTime()
 
-        suspend fun serve(first: Command) =
+        /**
+         * Serves [first], whose host's [turn] is held already if it needs one, and the commands
+         * after it. Returns a load this page can't take (see [begin]), for another page.
+         */
+        suspend fun serve(
+            first: Command,
+            turn: HostGates.Turn?,
+        ): Load? =
             coroutineScope {
                 val events = Channel<CdpEvent>(Channel.UNLIMITED)
                 val handle = listen(this, events)
+                val left: Load?
                 try {
                     launch { pageEvents(events) }
                     bridges.keys.forEach { install(it) }
-                    handle(this, first)
-                    serveCommands(this)
+                    left = if (handle(this, first, turn)) serveCommands(this) else first as? Load
                 } finally {
                     handle.close()
                     events.close()
@@ -389,6 +441,7 @@ internal class CdpWebView(
                     withContext(NonCancellable) { binding.cookies?.pullQuietly(page) }
                 }
                 currentCoroutineContext()[Job]?.cancelChildren()
+                left
             }
 
         /**
@@ -446,9 +499,12 @@ internal class CdpWebView(
             }
         }
 
-        /** Runs commands as they come, until the view is destroyed or has been idle long enough. */
+        /**
+         * Runs commands as they come, until the view is destroyed or has been idle long enough,
+         * or a load needs another page: that one is returned.
+         */
         @OptIn(ExperimentalCoroutinesApi::class)
-        private suspend fun serveCommands(scope: CoroutineScope) {
+        private suspend fun serveCommands(scope: CoroutineScope): Load? {
             while (true) {
                 // A select, not a timeout around receive: cancelling a receive can lose the command it took.
                 val received =
@@ -464,13 +520,13 @@ internal class CdpWebView(
                         originalUrl = null
                         title = null
                         progress = 0
-                        return
+                        return null
                     }
                     continue
                 }
-                val command = received.getOrNull() ?: return
+                val command = received.getOrNull() ?: return null
                 touch()
-                handle(scope, command)
+                if (!handle(scope, command)) return command as? Load
             }
         }
 
@@ -481,15 +537,16 @@ internal class CdpWebView(
         private fun idle(): Boolean =
             loadJob?.isActive != true && inFlight.get() == 0 && System.nanoTime() - lastActivity > idleLimit.toNanos()
 
+        /** Runs [command]. False for a load this page can't take. */
         private suspend fun handle(
             scope: CoroutineScope,
             command: Command,
-        ) {
+            turn: HostGates.Turn? = null,
+        ): Boolean {
             try {
                 when (command) {
                     is Load -> {
-                        loadJob?.cancel()
-                        loadJob = scope.launch { coalesced(command) }
+                        return begin(scope, command, turn)
                     }
 
                     is Evaluate -> {
@@ -514,16 +571,27 @@ internal class CdpWebView(
                 // The connection is gone: end the session, the next command reconnects.
                 if (e is WebViewUnavailableException) throw e
             }
+            return true
         }
 
-        /** Loads [load], taking turns with the context's other loads of the same host. */
-        private suspend fun coalesced(load: Load) {
-            val host = if (isHttp(load.url)) load.url.toHttpUrlOrNull()?.host else null
-            if (host == null || binding.ownContext) {
-                load(load)
-            } else {
-                browser.gates.coalesced("${binding.contextKey} $host") { load(load) }
-            }
+        /**
+         * Starts [load] in place of the one before it. False when this page can't take it: the
+         * source's proxy or jar changed since the page opened, or its host's turn is another
+         * page's, and waiting for that here would keep this page from everyone else.
+         */
+        private suspend fun begin(
+            scope: CoroutineScope,
+            load: Load,
+            turn: HostGates.Turn?,
+        ): Boolean {
+            loadJob?.cancelAndJoin()
+            // When the new settings can't be used, opening another page says why.
+            if (!binding.ownContext && runCatching { bind() }.getOrNull()?.sameAs(binding) != true) return false
+            val key = binding.turnKey(load.url)
+            val held = turn ?: key?.let { browser.gates.tryEnter(it) ?: return false }
+            // On completion rather than in the job: a job cancelled before it starts never runs.
+            loadJob = scope.launch { load(load) }.also { job -> job.invokeOnCompletion { held?.close() } }
+            return true
         }
 
         private suspend fun load(load: Load) {

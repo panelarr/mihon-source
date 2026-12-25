@@ -417,7 +417,8 @@ class SourceNetworks(
     /** Deletes a source's own cookie jar. */
     fun deleteCookies(sourceId: Long) {
         live.remove(sourceId)
-        jars.remove(sourceId.toString())
+        // A WebView still open may hold the jar: its last sync mustn't write the file again.
+        jars.remove(sourceId.toString())?.discard()
         java.nio.file.Files
             .deleteIfExists(cookieDir.resolve("$sourceId.json"))
     }

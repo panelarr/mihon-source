@@ -22,6 +22,9 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import eu.kanade.tachiyomi.source.online.HttpSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
@@ -31,6 +34,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.IOException
+import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -40,7 +44,7 @@ import java.util.concurrent.TimeUnit
  * destroys the WebView afterwards. Each call exercises a different part of the WebView:
  * - popular: `onPageFinished` + `evaluateJavascript` (a JSON string, decoded twice), while
  *   `shouldOverrideUrlLoading` blocks the page's own redirect;
- * - search: a JavaScript interface the page calls;
+ * - search: a JavaScript interface the page calls, optionally from a thread of its own;
  * - details: extra headers on `loadUrl`, and `shouldInterceptRequest` serving a script;
  * - chapters: `loadDataWithBaseURL`, whose page fetches from the base URL's origin;
  * - pages: `onPageStarted`, and a cookie the page sets, read through `CookieManager` and
@@ -82,6 +86,10 @@ class WebViewTestSource : HttpSource() {
                 .addQueryParameter("q", query)
                 .build()
                 .toString()
+        // On a dispatcher of the extension's own, which the host knows nothing about.
+        if (query.startsWith(OWN_THREAD)) {
+            return list(runBlocking { withContext(Dispatchers.IO) { render(url, viaBridge = true) } })
+        }
         return list(render(url, viaBridge = true))
     }
 
@@ -318,8 +326,16 @@ class WebViewTestSource : HttpSource() {
         /** A series whose page can't be reached, to see load errors arrive. */
         const val UNREACHABLE = "unreachable"
         const val SECRET = "from-extension"
+
+        /** A search that starts with this builds its WebView from another thread than the call's. */
+        const val OWN_THREAD = "own thread"
         const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Test) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36"
         private const val TIMEOUT_SECONDS = 30L
     }
+}
+
+/** Extension code reading `CookieManager`, for tests that run it on threads the host doesn't know. */
+class CookieProbe : Callable<String?> {
+    override fun call(): String? = CookieManager.getInstance().getCookie("http://site.example/")
 }

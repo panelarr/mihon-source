@@ -4,6 +4,7 @@ package panelarr.mihonsource.webview
 
 import android.os.Handler
 import android.os.Looper
+import android.webkit.JavascriptInterface
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -20,14 +21,17 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
 import panelarr.mihonsource.compat.AndroidHost
 import panelarr.mihonsource.compat.SourceCaller
+import panelarr.mihonsource.compat.SourceFinder
 import panelarr.mihonsource.config.WebViewConfig
 import panelarr.mihonsource.fixtures.FakeCdp
 import panelarr.mihonsource.network.EffectiveProfile
 import panelarr.mihonsource.network.FileCookieJar
 import java.net.ServerSocket
+import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
@@ -53,6 +57,7 @@ class SourceContextsTest {
     fun tearDown() {
         views.forEach { view -> main { view.destroy() } }
         AndroidHost.webViewProvider = null
+        AndroidHost.sourceFinder = null
         browsers.forEach { it.close() }
         fakes.forEach { it.close() }
     }
@@ -159,7 +164,7 @@ class SourceContextsTest {
         }
 
     @Test
-    fun `views of one source share its context, other sources and unknown callers get their own`() {
+    fun `views of one source share its context, and other sources get their own`() {
         val fake = fake()
         provider(fake.url)
         source(1)
@@ -167,23 +172,94 @@ class SourceContextsTest {
         val (a1, r1) = view(1)
         val (a2, r2) = view(1)
         val (b, rb) = view(2)
-        val (none, rn) = view(null)
-        listOf(a1 to r1, a2 to r2, b to rb, none to rn).forEach { (view, recorder) ->
+        listOf(a1 to r1, a2 to r2, b to rb).forEach { (view, recorder) ->
             view.loadUrl("http://site.example/")
             assertEquals("finished http://site.example/", recorder.next())
         }
         val used = fake.contextsOfTargets()
-        assertEquals(4, used.size)
+        assertEquals(3, used.size)
         assertEquals(used[0], used[1], "both views of source 1 use one context")
-        assertEquals(3, used.toSet().size, "source 2 and the unknown caller have contexts of their own")
-        assertEquals(3, fake.sent("Target.createBrowserContext").size)
+        assertEquals(2, used.toSet().size, "source 2 has a context of its own")
+        assertEquals(2, fake.sent("Target.createBrowserContext").size)
 
-        // A view for no known source gives its context back with its page; a source's context stays for its next views.
-        main { none.destroy() }
-        eventually { fake.sent("Target.disposeBrowserContext").size == 1 }
+        // A source's context stays for its next views.
         main { a1.destroy() }
         Thread.sleep(SETTLE_MILLIS)
-        assertEquals(1, fake.sent("Target.disposeBrowserContext").size)
+        assertEquals(0, fake.sent("Target.disposeBrowserContext").size)
+    }
+
+    @Test
+    fun `a view whose source can't be told is refused with a reason, never loaded without the proxy`() {
+        val fake = fake()
+        provider(fake.url)
+        val (view, recorder) = view(null)
+        view.loadUrl("http://site.example/")
+        assertContains(recorder.next(), "can't tell which source this WebView works for")
+        assertEquals("finished http://site.example/", recorder.next())
+        assertTrue(fake.sent("Target.createBrowserContext").isEmpty())
+        assertTrue(fake.sent("Page.navigate").isEmpty())
+    }
+
+    @Test
+    fun `a view made on a thread the host doesn't know uses the source the finder names, on every thread`() {
+        val fake = fake()
+        provider(fake.url)
+        source(1, proxy = EffectiveProfile.Proxy(java.net.Proxy.Type.HTTP, "proxy.example", 8080, null, null))
+        AndroidHost.sourceFinder = SourceFinder { 1L }
+        val (view, recorder) = view(null)
+        AndroidHost.sourceFinder = null
+        val callers = LinkedBlockingQueue<String>()
+        view.addJavascriptInterface(CallerProbe(callers), "probe")
+        view.loadUrl("http://site.example/")
+        assertEquals("finished http://site.example/", recorder.next())
+        assertEquals(
+            "http://proxy.example:8080",
+            fake
+                .sent("Target.createBrowserContext")
+                .single()
+                .params["proxyServer"]
+                ?.jsonPrimitive
+                ?.content,
+        )
+        // Extension code the view calls on a background thread works for the source too.
+        val binding = fake.sent("Runtime.addBinding").first()
+        fake.emit(
+            "Runtime.bindingCalled",
+            buildJsonObject {
+                put("name", binding.params.getValue("name"))
+                put("payload", JsonPrimitive("""{"m":"call","a":[]}"""))
+            },
+            binding.sessionId,
+        )
+        assertEquals("1", callers.poll(5, TimeUnit.SECONDS))
+    }
+
+    class CallerProbe(
+        private val callers: LinkedBlockingQueue<String>,
+    ) {
+        @JavascriptInterface
+        fun call() {
+            callers += SourceCaller.current().toString()
+        }
+    }
+
+    @Test
+    fun `an open view's next load uses the proxy the source got meanwhile`() {
+        val fake = fake()
+        provider(fake.url)
+        source(1)
+        val (view, recorder) = view(1)
+        view.loadUrl("http://site.example/direct")
+        assertEquals("finished http://site.example/direct", recorder.next())
+
+        val proxy = EffectiveProfile.Proxy(java.net.Proxy.Type.HTTP, "proxy.example", 8080, null, null)
+        settings[1] = settings.getValue(1).copy(proxy = proxy)
+        view.loadUrl("http://site.example/proxied")
+        assertEquals("finished http://site.example/proxied", recorder.next())
+        val contexts = fake.sent("Target.createBrowserContext")
+        assertEquals(listOf(null, "http://proxy.example:8080"), contexts.map { it.params["proxyServer"]?.jsonPrimitive?.content })
+        val sessions = fake.sent("Page.navigate").map { it.sessionId }
+        assertNotEquals(sessions[0], sessions[1], "the second load has a page of its own, in the new context")
     }
 
     @Test
@@ -374,6 +450,105 @@ class SourceContextsTest {
         fake.emit("Page.loadEventFired", buildJsonObject { put("timestamp", JsonPrimitive(1)) }, held.sessionId)
         assertEquals("finished http://site.example/held", firstRecorder.next())
         assertEquals("finished http://site.example/second", secondRecorder.next())
+    }
+
+    @Test
+    fun `loads waiting for a host's turn hold no page, so another source gets one`() {
+        val fake = fake(held = { it.startsWith("http://dead.example/") })
+        provider(fake.url, maxPages = 2)
+        source(1)
+        source(2)
+        val (first, _) = view(1)
+        first.loadUrl("http://dead.example/1")
+        eventually { fake.sent("Page.navigate").size == 1 }
+        // One view that never had a page, and one that has the second page open.
+        val (open, openRecorder) = view(1)
+        open.loadUrl("http://site.example/open")
+        assertEquals("finished http://site.example/open", openRecorder.next())
+        open.loadUrl("http://dead.example/2")
+        val (waiting, waitingRecorder) = view(1)
+        waiting.loadUrl("http://dead.example/3")
+
+        val (healthy, healthyRecorder) = view(2)
+        healthy.loadUrl("http://site.example/healthy")
+        assertEquals("finished http://site.example/healthy", healthyRecorder.next(2))
+
+        // A load that replaces a waiting one doesn't wait for the dead host.
+        main { healthy.destroy() }
+        waiting.loadUrl("http://site.example/instead")
+        assertEquals("finished http://site.example/instead", waitingRecorder.next(2))
+        assertEquals(
+            1,
+            fake.sent("Page.navigate").count {
+                "dead.example" in
+                    it.params
+                        .getValue("url")
+                        .jsonPrimitive.content
+            },
+        )
+    }
+
+    @Test
+    fun `a cookie file that can't be written doesn't keep callbacks from the extension`() {
+        val fake = fake()
+        fake.handler = { command ->
+            if (command.method == "Storage.getCookies") FakeCdp.Result(cookies("clearance" to "from-page")) else null
+        }
+        provider(fake.url)
+        val parent = dir.resolve("blocked")
+        val jar = FileCookieJar(parent.resolve("cookies.json"))
+        // A file where the jar's directory should be: every write fails.
+        Files.writeString(parent, "")
+        settings[1] = WebViewSourceSettings(null, { "UA" }, jar)
+        val (view, recorder) = view(1)
+        view.loadUrl("http://site.example/")
+        assertEquals("finished http://site.example/", recorder.next())
+        val result = LinkedBlockingQueue<String>()
+        view.evaluateJavascript("1") { result += it }
+        assertNotNull(result.poll(5, TimeUnit.SECONDS), "the script's callback came")
+        // The source goes on with the cookie in memory.
+        assertEquals(listOf("from-page"), jar.all().map { it.value })
+    }
+
+    private fun cookies(vararg values: Pair<String, String>) =
+        buildJsonObject {
+            put(
+                "cookies",
+                JsonArray(
+                    values.map { (name, value) ->
+                        buildJsonObject {
+                            put("name", JsonPrimitive(name))
+                            put("value", JsonPrimitive(value))
+                            put("domain", JsonPrimitive("site.example"))
+                            put("path", JsonPrimitive("/"))
+                            put("session", JsonPrimitive(true))
+                        }
+                    },
+                ),
+            )
+        }
+
+    @Test
+    fun `a context whose creation was cancelled is still closed when idle`() {
+        val fake = fake()
+        val asked = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        fake.handler = { command ->
+            if (command.method == "Target.createBrowserContext") {
+                asked.countDown()
+                answer.await(5, TimeUnit.SECONDS)
+            }
+            null
+        }
+        provider(fake.url, idleTimeout = Duration.ofSeconds(1))
+        source(1)
+        val (view, _) = view(1)
+        view.loadUrl("http://site.example/")
+        assertTrue(asked.await(5, TimeUnit.SECONDS))
+        view.destroy()
+        answer.countDown()
+        eventually(seconds = 10) { fake.sent("Target.disposeBrowserContext").size == 1 && fake.contexts.isEmpty() }
+        assertTrue(fake.sent("Target.createTarget").isEmpty())
     }
 
     @Test

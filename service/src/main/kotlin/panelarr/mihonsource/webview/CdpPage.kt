@@ -21,6 +21,8 @@ class CdpPage internal constructor(
     /** The browser context the page lives in: its cookies and storage. */
     val browserContextId: String?,
     private val loadTimeout: Duration,
+    /** What the context and its source's jar last agreed on; null without a context of its own. */
+    internal val contextCookies: ContextCookies? = null,
     private val loaded: (outcome: String) -> Unit = {},
 ) {
     /** Sends a command to this page. */
