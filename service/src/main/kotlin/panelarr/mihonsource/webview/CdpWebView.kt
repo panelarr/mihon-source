@@ -5,6 +5,7 @@ package panelarr.mihonsource.webview
 import android.os.Handler
 import android.os.Looper
 import android.webkit.ValueCallback
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CancellationException
@@ -16,6 +17,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -28,7 +30,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.slf4j.LoggerFactory
+import panelarr.mihonsource.compat.SourceCaller
 import panelarr.mihonsource.compat.WebViewEngine
 import panelarr.mihonsource.compat.WebViewProvider
 import panelarr.mihonsource.config.WebViewConfig
@@ -39,14 +43,33 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-/** Backs every `android.webkit.WebView` with a page in the optional browser. */
+/**
+ * Backs every `android.webkit.WebView` with a page in the optional browser. A WebView made
+ * while working for a source ([SourceCaller]) uses that source's browser context, proxy, user
+ * agent and cookie jar ([sources]). One whose source can't be told loads nothing: it might
+ * otherwise miss the source's proxy. Only without [sources] do views get contexts of their own.
+ */
 class CdpWebViewProvider(
     private val browser: CdpBrowser,
     private val config: WebViewConfig,
+    private val sources: WebViewSources? = null,
+    /** When each source's WebViews last found the browser unreachable. */
+    val outages: WebViewOutages = WebViewOutages(),
 ) : WebViewProvider {
     private val ids = AtomicLong()
 
-    override fun create(view: WebView): WebViewEngine = CdpWebView(view, browser, "webview-${ids.incrementAndGet()}", config.loadTimeout)
+    override fun create(view: WebView): WebViewEngine {
+        val source = sources?.let { found -> SourceCaller.identify()?.let { CdpWebView.Owner(it, found) } }
+        return CdpWebView(
+            view,
+            browser,
+            "webview-${ids.incrementAndGet()}",
+            config.loadTimeout,
+            source = source,
+            unidentified = sources != null && source == null,
+            outages = outages,
+        )
+    }
 }
 
 /**
@@ -69,9 +92,18 @@ class CdpWebViewProvider(
  * Android would: a throwing `shouldInterceptRequest` lets the request through, a broken
  * response stream fails that request. Nothing it throws ends the view.
  *
- * The page opens on the first command, in a browser context of its own (so views share no
- * cookies or storage except through `CookieManager`), and closes on [destroy]. A view left
- * idle for [idleLimit] gives its page back; the next command opens a fresh one.
+ * **Contexts.** A view made for a source opens its pages in that source's browser context,
+ * which all its views share and which the browser closes when idle: created with the profile's
+ * proxy, given the source's user agent unless the extension sets its own, and kept in step with
+ * the source's cookie jar ([JarCookieSync]: before each load, and after loads and scripts).
+ * Loads of one host in one context take turns ([HostGates]), and a load waits for its turn
+ * without a page, so waiting loads can't use up the pages other sources need. A load also gets
+ * a new page when the source's proxy or jar changed since the page opened. A view whose source
+ * can't be told ([unidentified]) loads nothing. A view with neither gets a context of its own,
+ * closed with its page, whose cookies go through `CookieManager`'s shared store.
+ *
+ * The page opens on the first command and closes on [destroy]. A view left idle for
+ * [idleLimit] gives its page back; the next command opens a fresh one.
  */
 internal class CdpWebView(
     private val view: WebView,
@@ -80,7 +112,40 @@ internal class CdpWebView(
     private val loadTimeout: Duration,
     private val idleLimit: Duration = loadTimeout,
     private val main: Handler = Handler(Looper.getMainLooper()),
+    /** The source the view works for, or null for none. */
+    private val source: Owner? = null,
+    /** Whether the view belongs to some source, but nobody can tell which. */
+    private val unidentified: Boolean = false,
+    private val outages: WebViewOutages? = null,
 ) : WebViewEngine {
+    /** The source a view works for, and where its settings come from. */
+    class Owner(
+        val sourceId: Long,
+        val sources: WebViewSources,
+    )
+
+    /** Where a session's page lives and what it takes from the source, fixed when the page opens. */
+    private class Binding(
+        val contextKey: String,
+        val proxyServer: String? = null,
+        val proxyCredentials: Pair<String, String>? = null,
+        val cookies: JarCookieSync? = null,
+        val userAgent: ((host: String) -> String)? = null,
+    ) {
+        /** A context for one view only, closed with its page. */
+        val ownContext: Boolean get() = cookies == null
+
+        /** Whether a page opened for this binding still serves [other]: same proxy, credentials and jar. */
+        fun sameAs(other: Binding): Boolean =
+            contextKey == other.contextKey && proxyCredentials == other.proxyCredentials && cookies?.jar === other.cookies?.jar
+
+        /** The turn a load of [url] needs: one for each host of a source's context. Null when it needs none. */
+        fun turnKey(url: String?): String? {
+            val host = url?.takeIf(::isHttp)?.toHttpUrlOrNull()?.host
+            return if (host == null || ownContext) null else "$contextKey $host"
+        }
+    }
+
     private sealed interface Command
 
     private data class Load(
@@ -117,11 +182,17 @@ internal class CdpWebView(
     )
 
     private val log = LoggerFactory.getLogger(CdpWebView::class.java)
-    private val scope = CoroutineScope(SupervisorJob() + WebViewDispatchers.cdp + CoroutineName("webview-$contextKey"))
+    private val scope =
+        CoroutineScope(
+            // The source goes along to every thread, so extension code the view calls works for it too.
+            SupervisorJob() + WebViewDispatchers.cdp + CoroutineName("webview-$contextKey") + SourceCaller.element(source?.sourceId),
+        )
     private val commands = Channel<Command>(Channel.UNLIMITED)
     private val bridges = ConcurrentHashMap<String, JsBridge>()
 
     @Volatile private var destroyed = false
+
+    private val turns = LoadTurns(browser.gates)
 
     /** The last load the extension asked for, so [reload] repeats its headers and document. */
     @Volatile private var lastLoad: Load? = null
@@ -206,21 +277,36 @@ internal class CdpWebView(
     }
 
     private fun queue(command: Command) {
-        if (!destroyed) commands.trySend(command)
+        if (destroyed) return
+        // Before it's sent: once it is, the load waiting may be this one.
+        if (command is Load || command is Stop) turns.replace(command)
+        commands.trySend(command)
     }
 
     /** Opens a page for the first command and serves commands until destroyed, reopening after idle closes. */
     private suspend fun run() {
+        // A load the last page couldn't take.
+        var carried: Load? = null
         while (true) {
-            val first = commands.receiveCatching().getOrNull() ?: return
+            val first = carried ?: commands.receiveCatching().getOrNull() ?: return
+            carried = null
+            var turn: HostGates.Turn? = null
             var session: Session? = null
+            var binding: Binding? = null
             try {
-                browser.withPage(contextKey) { page -> Session(page).also { session = it }.serve(first) }
+                val bound = bind().also { binding = it }
+                val key = bound.turnKey((first as? Load)?.url)
+                if (key != null) turn = turns.await(key, first) ?: continue
+                val held = turn
+                carried =
+                    browser.withPage(bound.contextKey, bound.proxyServer) { page ->
+                        Session(page, bound).also { session = it }.serve(first, held)
+                    }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: WebViewException) {
                 log.warn("A WebView couldn't use the browser: {}", e.message)
-                failPending(first.takeIf { session == null }, unavailable(e))
+                failPending(first.takeIf { session == null }, reason(e))
             } catch (
                 @Suppress("TooGenericExceptionCaught") e: Throwable,
             ) {
@@ -229,10 +315,63 @@ internal class CdpWebView(
                 log.error("A WebView's page failed: {}", e.javaClass.name)
                 failPending(first.takeIf { session == null }, "the WebView failed")
             } finally {
-                withContext(NonCancellable) { runCatching { browser.closeContext(contextKey) } }
+                turn?.close()
+                // A source's context outlives its views (the browser closes it when idle); a view's own doesn't.
+                binding?.takeIf { it.ownContext }?.let {
+                    withContext(
+                        NonCancellable,
+                    ) { runCatching { browser.closeContext(it.contextKey) } }
+                }
             }
         }
     }
+
+    /** Where the next page opens, from the source's settings as they are now. */
+    private fun bind(): Binding {
+        if (unidentified) {
+            throw WebViewSettingsException(
+                "can't tell which source this WebView works for, so its proxy and cookies are unknown: it was made outside a source's " +
+                    "call, or on a thread of the extension's own while the extension has several sources",
+            )
+        }
+        val owner = source ?: return Binding(contextKey)
+        val settings = owner.sources.settings(owner.sourceId)
+        val proxy = settings.proxy
+        val socks = proxy?.type == java.net.Proxy.Type.SOCKS
+        if (socks && proxy.username != null) {
+            throw WebViewSettingsException(
+                "the browser can't use a SOCKS proxy that needs a username and password; use an HTTP proxy for this source's profile",
+            )
+        }
+        val server = proxy?.let { "${if (socks) "socks5" else "http"}://${hostForUrl(it.host)}:${it.port}" }
+        // A new proxy needs a new context (the browser fixes it at creation); the old one closes when idle.
+        val key = "source-${owner.sourceId}" + (server?.let { "-" + digest("$it ${proxy.username.orEmpty()}") } ?: "")
+        return Binding(
+            contextKey = key,
+            proxyServer = server,
+            proxyCredentials = proxy?.username?.let { it to proxy.password.orEmpty() },
+            cookies = JarCookieSync(settings.jar),
+            userAgent = settings.userAgent,
+        )
+    }
+
+    /** Why a command failed, for the extension; an unreachable browser is noted for the source's call. */
+    private fun reason(e: WebViewException): String =
+        when (e) {
+            is WebViewUnavailableException -> {
+                val message = "the browser service is unavailable: ${e.message}"
+                source?.let { outages?.record(it.sourceId, e.message ?: "unreachable") }
+                message
+            }
+
+            is WebViewSettingsException -> {
+                e.message.orEmpty()
+            }
+
+            else -> {
+                "the browser couldn't serve the WebView: ${e.message}"
+            }
+        }
 
     /**
      * Fails [first] (a session that never opened owes it an answer; one that started has
@@ -261,6 +400,7 @@ internal class CdpWebView(
     /** A page and what was set up on it. Lives until the view is destroyed or idle. */
     private inner class Session(
         val page: CdpPage,
+        val binding: Binding,
     ) {
         private val pendingNavigation = AtomicReference<Navigation?>()
         private val inFlight = AtomicInteger()
@@ -271,25 +411,37 @@ internal class CdpWebView(
         private var scriptsDisabled: Boolean? = null
         private var runtimeEnabled = false
 
+        private val proxyAuth = binding.proxyCredentials?.let(::ProxyAuth)
+
         /** Whether the main frame shows Chromium's error page for a failed load, whose load event isn't Android's. */
         @Volatile private var showingError = false
 
         @Volatile private var lastActivity = System.nanoTime()
 
-        suspend fun serve(first: Command) =
+        /**
+         * Serves [first], whose host's [turn] is held already if it needs one, and the commands
+         * after it. Returns a load this page can't take (see [begin]), for another page.
+         */
+        suspend fun serve(
+            first: Command,
+            turn: HostGates.Turn?,
+        ): Load? =
             coroutineScope {
                 val events = Channel<CdpEvent>(Channel.UNLIMITED)
                 val handle = listen(this, events)
+                val left: Load?
                 try {
                     launch { pageEvents(events) }
                     bridges.keys.forEach { install(it) }
-                    handle(this, first)
-                    serveCommands(this)
+                    left = if (handle(this, first, turn)) serveCommands(this) else first as? Load
                 } finally {
                     handle.close()
                     events.close()
+                    // What the page set since the last load or script still reaches the jar.
+                    withContext(NonCancellable) { binding.cookies?.pullQuietly(page) }
                 }
                 currentCoroutineContext()[Job]?.cancelChildren()
+                left
             }
 
         /**
@@ -314,6 +466,12 @@ internal class CdpWebView(
                                 touch()
                             }
                         }
+                    }
+
+                    // Proxy credentials, answered at once like paused requests.
+                    "Fetch.authRequired" -> {
+                        touch()
+                        proxyAuth?.let { auth -> session.launch { guarded(event.method) { auth.answer(page, event.params) } } }
                     }
 
                     // Android calls interface methods on a background thread.
@@ -341,9 +499,12 @@ internal class CdpWebView(
             }
         }
 
-        /** Runs commands as they come, until the view is destroyed or has been idle long enough. */
+        /**
+         * Runs commands as they come, until the view is destroyed or has been idle long enough,
+         * or a load needs another page: that one is returned.
+         */
         @OptIn(ExperimentalCoroutinesApi::class)
-        private suspend fun serveCommands(scope: CoroutineScope) {
+        private suspend fun serveCommands(scope: CoroutineScope): Load? {
             while (true) {
                 // A select, not a timeout around receive: cancelling a receive can lose the command it took.
                 val received =
@@ -359,13 +520,13 @@ internal class CdpWebView(
                         originalUrl = null
                         title = null
                         progress = 0
-                        return
+                        return null
                     }
                     continue
                 }
-                val command = received.getOrNull() ?: return
+                val command = received.getOrNull() ?: return null
                 touch()
-                handle(scope, command)
+                if (!handle(scope, command)) return command as? Load
             }
         }
 
@@ -376,15 +537,16 @@ internal class CdpWebView(
         private fun idle(): Boolean =
             loadJob?.isActive != true && inFlight.get() == 0 && System.nanoTime() - lastActivity > idleLimit.toNanos()
 
+        /** Runs [command]. False for a load this page can't take. */
         private suspend fun handle(
             scope: CoroutineScope,
             command: Command,
-        ) {
+            turn: HostGates.Turn? = null,
+        ): Boolean {
             try {
                 when (command) {
                     is Load -> {
-                        loadJob?.cancel()
-                        loadJob = scope.launch { load(command) }
+                        return begin(scope, command, turn)
                     }
 
                     is Evaluate -> {
@@ -405,10 +567,31 @@ internal class CdpWebView(
                     }
                 }
             } catch (e: WebViewException) {
-                fail(command, unavailable(e))
+                fail(command, reason(e))
                 // The connection is gone: end the session, the next command reconnects.
                 if (e is WebViewUnavailableException) throw e
             }
+            return true
+        }
+
+        /**
+         * Starts [load] in place of the one before it. False when this page can't take it: the
+         * source's proxy or jar changed since the page opened, or its host's turn is another
+         * page's, and waiting for that here would keep this page from everyone else.
+         */
+        private suspend fun begin(
+            scope: CoroutineScope,
+            load: Load,
+            turn: HostGates.Turn?,
+        ): Boolean {
+            loadJob?.cancelAndJoin()
+            // When the new settings can't be used, opening another page says why.
+            if (!binding.ownContext && runCatching { bind() }.getOrNull()?.sameAs(binding) != true) return false
+            val key = binding.turnKey(load.url)
+            val held = turn ?: key?.let { browser.gates.tryEnter(it) ?: return false }
+            // On completion rather than in the job: a job cancelled before it starts never runs.
+            loadJob = scope.launch { load(load) }.also { job -> job.invokeOnCompletion { held?.close() } }
+            return true
         }
 
         private suspend fun load(load: Load) {
@@ -416,20 +599,23 @@ internal class CdpWebView(
             progress = 0
             var navigation: Navigation? = null
             try {
-                applySettings()
+                applySettings(load.url)
                 if (!fetchEnabled && needsFetch(load)) {
                     page.send(
                         "Fetch.enable",
                         buildJsonObject {
                             put("patterns", jsonArrayOf(buildJsonObject { put("urlPattern", JsonPrimitive("*")) }))
+                            if (binding.proxyCredentials != null) put("handleAuthRequests", JsonPrimitive(true))
                         },
                     )
                     fetchEnabled = true
                 }
-                if (isHttp(load.url)) WebViewCookies.push(page, load.url)
+                if (isHttp(load.url)) binding.cookies?.push(page, load.url) ?: WebViewCookies.push(page, load.url)
                 navigation = Navigation(load)
                 pendingNavigation.set(navigation)
                 page.navigate(load.url)
+                // Before the next load of this host starts: it should find what this one earned.
+                binding.cookies?.pullQuietly(page)
             } catch (e: CdpLoadException) {
                 val text = e.message.orEmpty().substringAfter("load: ")
                 // An aborted load was replaced or cancelled on purpose (stopLoading, an overridden redirect).
@@ -439,7 +625,7 @@ internal class CdpWebView(
             } catch (e: CdpProtocolException) {
                 reportLoadError(load.url, WebViewClient.ERROR_UNKNOWN, e.message.orEmpty())
             } catch (e: WebViewUnavailableException) {
-                fail(load, unavailable(e))
+                fail(load, reason(e))
                 throw e
             } finally {
                 // Only this load's: a load that replaced it may have set its own already.
@@ -448,14 +634,27 @@ internal class CdpWebView(
             }
         }
 
-        /** Whether [load] needs requests paused: for its headers or document, or for the client. */
+        /** Whether [load] needs requests paused: for its headers or document, for the client, or for proxy credentials. */
         private fun needsFetch(load: Load): Boolean =
-            load.headers.isNotEmpty() || load.document != null || interceptsRequests(view.webViewClient)
+            load.headers.isNotEmpty() || load.document != null || interceptsRequests(view.webViewClient) ||
+                binding.proxyCredentials != null
 
-        /** The user agent and JavaScript switch from the view's settings, sent when they changed. */
-        private suspend fun applySettings() {
+        /**
+         * The user agent and JavaScript switch from the view's settings, sent when they changed.
+         * A view whose extension left the user agent alone uses the source's, as its HTTP
+         * client sends to [url]'s host: clearance cookies only work with the agent they were
+         * issued for.
+         */
+        private suspend fun applySettings(url: String) {
             val settings = view.settings
-            val agent = settings.userAgentString
+            val own = settings.userAgentString
+            val sourceAgent = binding.userAgent
+            val agent =
+                if (sourceAgent != null && own == WebSettings.getDefaultUserAgent(null)) {
+                    sourceAgent(url.toHttpUrlOrNull()?.host.orEmpty())
+                } else {
+                    own
+                }
             if (agent != userAgent) {
                 page.send("Emulation.setUserAgentOverride", buildJsonObject { put("userAgent", JsonPrimitive(agent)) })
                 userAgent = agent
@@ -484,6 +683,8 @@ internal class CdpWebView(
                     null
                 }
             val json = result?.let(::scriptResult) ?: NULL
+            // A script may set cookies (document.cookie): they reach the jar before the extension reads it.
+            binding.cookies?.pullQuietly(page)
             post { command.callback?.onReceiveValue(json) }
         }
 
@@ -525,7 +726,11 @@ internal class CdpWebView(
         private suspend fun onLoaded() {
             if (showingError) return
             val loaded = url?.takeUnless(::isErrorPage) ?: return
-            if (isHttp(loaded)) WebViewCookies.pull(page, loaded)
+            if (binding.cookies != null) {
+                binding.cookies.pullQuietly(page)
+            } else if (isHttp(loaded)) {
+                WebViewCookies.pull(page, loaded)
+            }
             title =
                 try {
                     (page.evaluate("document.title") as? JsonPrimitive)?.content
@@ -659,9 +864,9 @@ internal class CdpWebView(
         }
     }
 
-    /** Runs [block] on the main looper, unless the view is destroyed by then. */
+    /** Runs [block] on the main looper as working for the view's source, unless the view is destroyed by then. */
     private fun post(block: () -> Unit) {
-        main.post { if (!destroyed) block() }
+        main.post(SourceCaller.bind(source?.sourceId) { if (!destroyed) block() })
     }
 
     /** Runs [block] on the main looper and waits for its answer, at most the load timeout. */
@@ -671,14 +876,16 @@ internal class CdpWebView(
         block: () -> T,
     ): T {
         val answer = CompletableDeferred<T>()
-        main.post {
-            try {
-                answer.complete(if (destroyed) fallback else extension(what, fallback, block))
-            } finally {
-                // A fatal error rethrown by [extension] still leaves the browser an answer.
-                answer.complete(fallback)
-            }
-        }
+        main.post(
+            SourceCaller.bind(source?.sourceId) {
+                try {
+                    answer.complete(if (destroyed) fallback else extension(what, fallback, block))
+                } finally {
+                    // A fatal error rethrown by [extension] still leaves the browser an answer.
+                    answer.complete(fallback)
+                }
+            },
+        )
         return withTimeoutOrNull(loadTimeout.toMillis()) { answer.await() } ?: fallback
     }
 
@@ -712,7 +919,18 @@ internal class CdpWebView(
 
         private fun isErrorPage(url: String): Boolean = url.startsWith("chrome-error:")
 
-        private fun unavailable(e: WebViewException) = "the browser service is unavailable: ${e.message}"
+        /** A host as it goes in a URL: IPv6 addresses in brackets. */
+        private fun hostForUrl(host: String): String = if (':' in host && !host.startsWith("[")) "[$host]" else host
+
+        /** A short stable name for [text], so context keys never carry proxy addresses or user names. */
+        private fun digest(text: String): String =
+            java.security.MessageDigest
+                .getInstance("SHA-256")
+                .digest(text.toByteArray())
+                .take(DIGEST_BYTES)
+                .joinToString("") { "%02x".format(it) }
+
+        private const val DIGEST_BYTES = 6
 
         /** A JVM that can't go on, as the source calls treat it; anything else a view survives. */
         private fun fatal(e: Throwable): Boolean = e is VirtualMachineError && e !is OutOfMemoryError && e !is StackOverflowError

@@ -36,6 +36,19 @@ class NetworkUnitTest {
     }
 
     @Test
+    fun `a discarded cookie jar never writes its file again`() {
+        val url = "https://example.com/a".toHttpUrl()
+        val file = dir.resolve("cookies.json")
+        val jar = FileCookieJar(file)
+        jar.merge(listOf(Cookie.parse(url, "a=1; Max-Age=60")!!))
+        assertTrue(Files.exists(file))
+        jar.discard()
+        // A WebView still open syncs its cookies once more.
+        jar.merge(listOf(Cookie.parse(url, "b=2; Max-Age=60")!!))
+        assertFalse(Files.exists(file))
+    }
+
+    @Test
     fun `cookie jar persists and expires cookies`() {
         val url = "https://example.com/a".toHttpUrl()
         val file = dir.resolve("cookies.json")

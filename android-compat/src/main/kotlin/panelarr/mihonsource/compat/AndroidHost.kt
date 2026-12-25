@@ -42,6 +42,19 @@ object AndroidHost {
     var cookieListener: CookieListener? = null
 
     /**
+     * Where `android.webkit.CookieManager` keeps the cookies of the source the calling code
+     * works for ([SourceCaller]). Null (the default) uses the manager's own in-memory store,
+     * shared by the whole process. When set, code whose source can't be told gets no cookies
+     * and can store none, so that sources never share any by accident.
+     */
+    @Volatile
+    var cookieStores: WebCookieStores? = null
+
+    /** Tells which source calls on a thread [SourceCaller] knows nothing about. Null (the default) means never. */
+    @Volatile
+    var sourceFinder: SourceFinder? = null
+
+    /**
      * Makes the engine behind `android.webkit.WebView`, when the host has a browser. Null
      * (the default) means there's none, and constructing a WebView throws.
      */
@@ -115,6 +128,12 @@ object AndroidHost {
 
     private const val HASH_BYTES = 4
     private const val MAX_NAME = 100
+}
+
+/** Finds the source the calling code belongs to, by other means than its thread. */
+fun interface SourceFinder {
+    /** The source's id, or null when it can't be told for sure. */
+    fun find(): Long?
 }
 
 /** Receives the cookies extensions store through `android.webkit.CookieManager`. */

@@ -2,11 +2,14 @@
 
 package panelarr.mihonsource.webview
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -63,6 +66,7 @@ class CdpBrowser(
     ) {
         @Volatile var lastUsed: Instant = Instant.EPOCH
         val users = AtomicInteger()
+        val cookies = ContextCookies()
     }
 
     private val log = LoggerFactory.getLogger(CdpBrowser::class.java)
@@ -107,6 +111,37 @@ class CdpBrowser(
     /** Pages open right now. */
     fun openPages(): Int = openPages.get()
 
+    /** The most pages open at once. */
+    val maxPages: Int get() = config.maxPages
+
+    /** How long one page load may take. */
+    val loadTimeout: Duration get() = config.loadTimeout
+
+    /** How long a browser context may sit unused before it's closed. */
+    val idleTimeout: Duration get() = config.idleTimeout
+
+    /** The result of [CdpBrowser.test]. */
+    data class TestResult(
+        val ok: Boolean,
+        val message: String,
+        val browser: String? = null,
+        val latency: Duration,
+    )
+
+    /** One browser context: who it's for and how many pages it has open. */
+    data class ContextInfo(
+        val key: String,
+        val pages: Int,
+        val lastUsed: Instant,
+    )
+
+    /** The browser contexts open now. */
+    val contextInfo: List<ContextInfo>
+        get() = contexts.map { (key, context) -> ContextInfo(key, context.users.get(), context.lastUsed) }
+
+    /** Takes turns between loads of one host in one context. */
+    val gates = HostGates()
+
     /** The last known status, without checking. Null until the first check or use. */
     fun lastStatus(): Status? = status
 
@@ -114,10 +149,13 @@ class CdpBrowser(
      * Checks that the browser answers, connecting if needed, within [timeout]. Results are
      * reused for a few seconds, so frequent health probes don't hammer the browser.
      */
-    suspend fun check(timeout: Duration = CHECK_TIMEOUT): Status =
+    suspend fun check(
+        timeout: Duration = CHECK_TIMEOUT,
+        fresh: Boolean = false,
+    ): Status =
         checkLock.withLock {
             // Only a check's own result is reused: connecting or a drop updates [status] too, without a product.
-            lastCheck?.takeIf { it === status && Duration.between(it.checkedAt, now()) < STATUS_TTL }?.let { return it }
+            if (!fresh) lastCheck?.takeIf { it === status && Duration.between(it.checkedAt, now()) < STATUS_TTL }?.let { return it }
             val result =
                 try {
                     withTimeoutOrNull(timeout.toMillis()) {
@@ -164,11 +202,16 @@ class CdpBrowser(
         block: suspend (CdpPage) -> T,
     ): T {
         // Decided by a flag rather than the timeout's result: the timeout can fire right after the
-        // permit was taken, and that permit must still be released.
+        // permit was taken, and so can a cancellation. That permit must still be released.
         var acquired = false
-        withTimeoutOrNull(config.loadTimeout.toMillis()) {
-            pages.acquire()
-            acquired = true
+        try {
+            withTimeoutOrNull(config.loadTimeout.toMillis()) {
+                pages.acquire()
+                acquired = true
+            }
+        } catch (e: CancellationException) {
+            if (acquired) pages.release()
+            throw e
         }
         if (!acquired) {
             metrics?.webViewFailure("busy")
@@ -211,7 +254,7 @@ class CdpBrowser(
     ): Pair<Context?, CdpPage> {
         val context = contextKey?.let { acquireContext(connection, it, proxyServer) }
         try {
-            return context to openPage(connection, context?.id)
+            return context to openPage(connection, context)
         } catch (
             @Suppress("TooGenericExceptionCaught") e: Exception,
         ) {
@@ -293,8 +336,8 @@ class CdpBrowser(
 
     /** Reads the browser's WebSocket path from `/json/version` and points it at [target]. */
     private suspend fun discover(): String =
-        // Its own threads: source calls waiting on WebViews may hold every I/O thread.
-        withContext(WebViewDispatchers.blocking) {
+        // Its own threads: source calls waiting on WebViews may hold every I/O thread, and extension code the blocking ones.
+        withContext(WebViewDispatchers.discovery) {
             val request =
                 Request
                     .Builder()
@@ -359,10 +402,17 @@ class CdpBrowser(
                         buildJsonObject {
                             // The browser disposes the context itself if this connection drops.
                             put("disposeOnDetach", JsonPrimitive(true))
-                            proxyServer?.let { put("proxyServer", JsonPrimitive(it)) }
+                            proxyServer?.let {
+                                put("proxyServer", JsonPrimitive(it))
+                                // Chromium goes to loopback addresses directly unless told not to; the source's HTTP client doesn't.
+                                put("proxyBypassList", JsonPrimitive("<-loopback>"))
+                            }
                         }
-                    val id = connection.send("Target.createBrowserContext", params).required("browserContextId")
-                    Context(id, connection).also { contexts[key] = it }
+                    // To its end even when cancelled: the browser makes the context anyway, and one kept here is closed when idle.
+                    withContext(NonCancellable) {
+                        val id = connection.send("Target.createBrowserContext", params).required("browserContextId")
+                        Context(id, connection).also { contexts[key] = it }
+                    }
                 }
             context.users.incrementAndGet()
             context.lastUsed = now()
@@ -371,16 +421,20 @@ class CdpBrowser(
 
     private suspend fun openPage(
         connection: CdpConnection,
-        contextId: String?,
+        context: Context?,
     ): CdpPage {
+        currentCoroutineContext().ensureActive()
+        // To its end even when cancelled: the browser opens the tab anyway, and only its id lets us close it.
         val created =
-            connection.send(
-                "Target.createTarget",
-                buildJsonObject {
-                    put("url", JsonPrimitive("about:blank"))
-                    contextId?.let { put("browserContextId", JsonPrimitive(it)) }
-                },
-            )
+            withContext(NonCancellable) {
+                connection.send(
+                    "Target.createTarget",
+                    buildJsonObject {
+                        put("url", JsonPrimitive("about:blank"))
+                        context?.let { put("browserContextId", JsonPrimitive(it.id)) }
+                    },
+                )
+            }
         val targetId = created.required("targetId")
         var ready = false
         try {
@@ -392,7 +446,10 @@ class CdpBrowser(
                         put("flatten", JsonPrimitive(true))
                     },
                 )
-            val page = CdpPage(connection, targetId, attached.required("sessionId"), config.loadTimeout) { metrics?.webViewLoad(it) }
+            val page =
+                CdpPage(connection, targetId, attached.required("sessionId"), context?.id, config.loadTimeout, context?.cookies) {
+                    metrics?.webViewLoad(it)
+                }
             page.send("Page.enable")
             ready = true
             return page
