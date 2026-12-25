@@ -2,6 +2,7 @@
 
 package panelarr.mihonsource.webview
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -201,11 +202,16 @@ class CdpBrowser(
         block: suspend (CdpPage) -> T,
     ): T {
         // Decided by a flag rather than the timeout's result: the timeout can fire right after the
-        // permit was taken, and that permit must still be released.
+        // permit was taken, and so can a cancellation. That permit must still be released.
         var acquired = false
-        withTimeoutOrNull(config.loadTimeout.toMillis()) {
-            pages.acquire()
-            acquired = true
+        try {
+            withTimeoutOrNull(config.loadTimeout.toMillis()) {
+                pages.acquire()
+                acquired = true
+            }
+        } catch (e: CancellationException) {
+            if (acquired) pages.release()
+            throw e
         }
         if (!acquired) {
             metrics?.webViewFailure("busy")

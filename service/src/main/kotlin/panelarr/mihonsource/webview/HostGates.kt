@@ -2,13 +2,11 @@
 
 package panelarr.mihonsource.webview
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -88,24 +86,26 @@ internal class LoadTurns(
     suspend fun await(
         key: String,
         load: Any,
-    ): HostGates.Turn? =
-        coroutineScope {
-            var turn: HostGates.Turn? = null
-            var kept = false
-            val wait = launch { turn = gates.enter(key) }
-            waiting = wait
-            try {
+    ): HostGates.Turn? {
+        var turn: HostGates.Turn? = null
+        var kept = false
+        try {
+            coroutineScope {
+                val wait = launch { turn = gates.enter(key) }
+                waiting = wait
                 // Replaced before [waiting] was set.
                 if (newest !== load) wait.cancel()
                 wait.join()
                 kept = !wait.isCancelled
-            } finally {
-                waiting = null
-                if (!kept) {
-                    withContext(NonCancellable) { wait.cancelAndJoin() }
-                    turn?.close()
-                }
             }
-            turn.takeIf { kept }
+        } catch (e: CancellationException) {
+            // The view was destroyed, maybe just as the turn came.
+            kept = false
+            throw e
+        } finally {
+            waiting = null
+            if (!kept) turn?.close()
         }
+        return turn.takeIf { kept }
+    }
 }

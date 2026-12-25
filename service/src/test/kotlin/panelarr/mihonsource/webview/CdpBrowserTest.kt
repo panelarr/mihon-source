@@ -4,7 +4,9 @@ package panelarr.mihonsource.webview
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -29,6 +31,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 class CdpBrowserTest {
     private val fake = FakeCdp()
@@ -351,6 +354,19 @@ class CdpBrowserTest {
                 }.forEach { it.await() }
             assertEquals(2, most)
             assertEquals(6, fake.sent("Target.createTarget").size)
+        }
+
+    @Test
+    fun `a call cancelled as it gets its page gives the page back`() =
+        runBlocking {
+            val browser = browser(maxPages = 1, loadTimeout = Duration.ofSeconds(1))
+            repeat(2) {
+                launch {
+                    currentCoroutineContext().cancel()
+                    browser.withPage { fail("cancelled calls get no page") }
+                }.join()
+            }
+            assertEquals("42", browser.withPage { "42" })
         }
 
     @Test
