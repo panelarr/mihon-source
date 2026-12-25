@@ -589,6 +589,17 @@ class SourceApiTest {
             site.override = { null }
         }
 
+        site.override = { request -> if (request.url.encodedPath == "/api/popular") MockResponse.Builder().code(405).build() else null }
+        try {
+            val refused = assertFailsWith<StatusException> { runBlocking { api.popular(popularRequest { sourceId = en }) } }
+            assertEquals(Status.Code.UNIMPLEMENTED, refused.status.code)
+            assertEquals("UNSUPPORTED", reason(refused))
+            assertEquals("the source answered HTTP 405", refused.status.description)
+            assertEquals(501, service.get("/v1/sources/$en/popular").statusCode())
+        } finally {
+            site.override = { null }
+        }
+
         val unknown = assertFailsWith<StatusException> { runBlocking { api.popular(popularRequest { sourceId = "42" }) } }
         assertEquals(Status.Code.NOT_FOUND, unknown.status.code)
     }

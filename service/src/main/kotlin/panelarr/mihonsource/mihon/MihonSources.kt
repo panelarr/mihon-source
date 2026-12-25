@@ -4,6 +4,7 @@ package panelarr.mihonsource.mihon
 
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.online.HttpSource
+import io.grpc.StatusException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -40,6 +41,14 @@ class MihonSources(
     @Volatile
     var webViewOutage: (sourceId: Long, sinceNanos: Long) -> String? = { _, _ -> null }
 
+    /**
+     * Why a source's WebView was refused at or after a `System.nanoTime` instant, or null: no
+     * browser is configured, or nobody could tell which source the view worked for. Asking
+     * again gets the same answer.
+     */
+    @Volatile
+    var webViewRefusal: (sourceId: Long, sinceNanos: Long) -> String? = { _, _ -> null }
+
     /** Whether scheduled checks are on for a source, set once health checking is wired up. */
     @Volatile
     var checksEnabled: (Long) -> Boolean = { true }
@@ -75,12 +84,28 @@ class MihonSources(
             if (e is VirtualMachineError && e !is OutOfMemoryError && e !is StackOverflowError) throw e
             // The caller was cancelled (not a call timeout): that isn't the source's failure.
             currentCoroutineContext().ensureActive()
-            // Noted per source, so it may be another call's: a failure the site itself answered with is never one.
-            val outage = if (SourceErrors.siteAnswered(e)) null else webViewOutage(source.id, started)
-            val status = if (outage != null) SourceErrors.webViewUnavailable(outage) else SourceErrors.toStatus(e, source.id)
+            val status = webViewFailure(source.id, started, e) ?: SourceErrors.toStatus(e, source.id)
             metrics?.sourceCall(source.id, operation, SourceErrors.outcome(status), Duration.ofNanos(System.nanoTime() - started))
             throw status
         }
+    }
+
+    /**
+     * The status of a call that failed because of its WebView, or null. Extensions wrap or
+     * replace what their WebView reported, so this goes by what was noted during the call. It's
+     * noted per source and may be another call's: a failure the site itself answered with is
+     * never explained by it.
+     */
+    private fun webViewFailure(
+        sourceId: Long,
+        started: Long,
+        error: Throwable,
+    ): StatusException? {
+        if (SourceErrors.siteAnswered(error)) return null
+        webViewOutage(sourceId, started)?.let { return SourceErrors.webViewUnavailable(it) }
+        // Extensions also try a WebView they can do without: then the network failing is still the reason.
+        if (SourceErrors.transportFailed(error)) return null
+        return webViewRefusal(sourceId, started)?.let(SourceErrors::unsupported)
     }
 
     fun toProto(source: MihonSource): ProtoSource =

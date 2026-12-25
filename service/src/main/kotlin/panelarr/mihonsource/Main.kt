@@ -2,6 +2,7 @@
 
 package panelarr.mihonsource
 
+import android.webkit.WebView
 import io.grpc.protobuf.services.ProtoReflectionServiceV1
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +23,7 @@ import panelarr.mihonsource.auth.ClientRegistry
 import panelarr.mihonsource.auth.Scopes
 import panelarr.mihonsource.compat.AndroidHost
 import panelarr.mihonsource.compat.WebCookieStores
+import panelarr.mihonsource.compat.WebViewRefusals
 import panelarr.mihonsource.config.AppConfig
 import panelarr.mihonsource.extension.DateFormatRewriter
 import panelarr.mihonsource.extension.ExtensionIcons
@@ -65,6 +67,7 @@ import panelarr.mihonsource.store.StoreReader
 import panelarr.mihonsource.store.StoreRefreshJob
 import panelarr.mihonsource.webview.CdpBrowser
 import panelarr.mihonsource.webview.CdpWebViewProvider
+import panelarr.mihonsource.webview.WebViewNotes
 import panelarr.mihonsource.webview.WebViewSourceSettings
 import panelarr.mihonsource.webview.WebViewSources
 import java.nio.file.Files
@@ -95,6 +98,10 @@ class Application(
 
     /** Keeps `CookieManager` in each source's own jar while a browser is configured. */
     private val cookieStores: WebCookieStores?
+
+    /** Why each source's WebViews were last refused, so its failed call can say so. */
+    private val webViewRefusals = WebViewNotes()
+    private val refusedForNoBrowser = WebViewRefusals { webViewRefusals.record(it, WebView.MESSAGE_UNSUPPORTED) }
 
     /** Finds the source behind a WebView or `CookieManager` used on a thread of the extension's own. */
     private val sourceFinder: ExtensionSourceFinder?
@@ -129,10 +136,13 @@ class Application(
                         val network = networks.forSource(id)
                         WebViewSourceSettings(network.profile().proxy, network::userAgentFor, network.jar())
                     }
-                CdpWebViewProvider(browser, config.webView!!, sourceSettings)
+                CdpWebViewProvider(browser, config.webView!!, sourceSettings, refusals = webViewRefusals) {
+                    sourceFinder?.candidates().orEmpty()
+                }
             }
         cookieStores = webView?.let { WebCookieStores { id -> JarCookieStore { networks.forSource(id).jar() } } }
         AndroidHost.webViewProvider = webViewProvider
+        AndroidHost.webViewRefusals = refusedForNoBrowser.takeIf { webViewProvider == null }
         // Only with a browser: without one, CookieManager stays the shared in-memory store it always was.
         AndroidHost.cookieStores = cookieStores
 
@@ -185,6 +195,7 @@ class Application(
             )
         healthSchedules.addListener { jobs.reschedule(SourceHealthJob.ID) }
         webViewProvider?.let { sources.webViewOutage = it.outages::since }
+        sources.webViewRefusal = webViewRefusals::since
         sources.healthOf = health::get
         sources.checksEnabled = health::enabled
         val metricsService = OpsService.metrics(metrics::scrape)
@@ -265,6 +276,7 @@ class Application(
         server.stop().join()
         extensions.close()
         if (AndroidHost.webViewProvider === webViewProvider) AndroidHost.webViewProvider = null
+        if (AndroidHost.webViewRefusals === refusedForNoBrowser) AndroidHost.webViewRefusals = null
         if (AndroidHost.cookieStores === cookieStores) AndroidHost.cookieStores = null
         if (AndroidHost.sourceFinder === sourceFinder) AndroidHost.sourceFinder = null
         webView?.close()

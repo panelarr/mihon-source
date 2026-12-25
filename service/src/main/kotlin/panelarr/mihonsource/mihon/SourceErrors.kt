@@ -15,9 +15,12 @@ import kotlinx.coroutines.TimeoutCancellationException
 import org.slf4j.LoggerFactory
 import panelarr.mihonsource.network.ChallengeException
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeoutException
+import javax.net.ssl.SSLException
 
 /**
  * Turns what a source throws into a gRPC status with a google.rpc.ErrorInfo whose reason
@@ -98,12 +101,14 @@ object SourceErrors {
                 status(Code.PERMISSION_DENIED, "LOGIN_REQUIRED", "the source refused the request (HTTP 403)")
             }
 
-            in SERVER_ERRORS -> {
+            in SERVER_ERRORS, HTTP_TIMEOUT, HTTP_TOO_EARLY -> {
                 status(Code.UNAVAILABLE, "SOURCE_DOWN", "the source answered HTTP $code")
             }
 
+            // Any other answer is the site turning this request down: asking again gets the
+            // same one. A reason also keeps callers from reading it as this service's failure.
             else -> {
-                status(Code.UNKNOWN, null, "the source answered HTTP $code")
+                unsupported("the source answered HTTP $code")
             }
         }
 
@@ -133,6 +138,12 @@ object SourceErrors {
 
     /** Whether [error] is the site's own answer (an HTTP error or a challenge), which no browser outage explains. */
     fun siteAnswered(error: Throwable): Boolean = rootCause(error).let { it is HttpException || it is ChallengeException }
+
+    /** Whether [error] is the network failing on the way to the site. */
+    fun transportFailed(error: Throwable): Boolean =
+        rootCause(error).let {
+            it is SocketException || it is UnknownHostException || it is InterruptedIOException || it is SSLException
+        }
 
     fun notFound(message: String): StatusException = status(Code.NOT_FOUND, "NOT_FOUND", message)
 
@@ -181,7 +192,9 @@ object SourceErrors {
     private const val HTTP_UNAUTHORIZED = 401
     private const val HTTP_FORBIDDEN = 403
     private const val HTTP_NOT_FOUND = 404
+    private const val HTTP_TIMEOUT = 408
     private const val HTTP_GONE = 410
+    private const val HTTP_TOO_EARLY = 425
     private const val HTTP_TOO_MANY = 429
     private val SERVER_ERRORS = 500..599
 }

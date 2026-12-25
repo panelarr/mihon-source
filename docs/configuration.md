@@ -46,7 +46,7 @@ A request counts as an anti-bot challenge when the site answers 403 or 503 with 
 
 ## The browser service for WebView sources
 
-Some extensions need a WebView. mihon-source has no browser of its own; it can use an optional headless Chromium running as its own container, spoken to over the Chrome DevTools Protocol (CDP). Without `MIHON_WEBVIEW_URL` nothing changes: WebView sources fail as before, and checks, health and the [compatibility checker](compat-check.md) report them as `NEEDS_WEBVIEW`, with a hint on enabling the browser.
+Some extensions need a WebView. mihon-source has no browser of its own; it can use an optional headless Chromium running as its own container, spoken to over the Chrome DevTools Protocol (CDP). Without `MIHON_WEBVIEW_URL` nothing changes: WebView sources fail as before (a call answers `UNSUPPORTED`, saying a WebView needs the browser), and checks, health and the [compatibility checker](compat-check.md) report them as `NEEDS_WEBVIEW`, with a hint on enabling the browser.
 
 With it set:
 

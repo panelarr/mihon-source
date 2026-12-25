@@ -6,8 +6,10 @@ import android.content.Context;
 import android.view.ViewGroup;
 import java.util.Map;
 import panelarr.mihonsource.compat.AndroidHost;
+import panelarr.mihonsource.compat.SourceCaller;
 import panelarr.mihonsource.compat.WebViewEngine;
 import panelarr.mihonsource.compat.WebViewProvider;
+import panelarr.mihonsource.compat.WebViewRefusals;
 
 /**
  * Android's WebView, backed by the optional browser service. mihon-source has no browser
@@ -30,8 +32,18 @@ public class WebView extends ViewGroup {
     public WebView(Context context) {
         super(context);
         WebViewProvider provider = AndroidHost.INSTANCE.getWebViewProvider();
-        if (provider == null) throw new UnsupportedOperationException(MESSAGE_UNSUPPORTED);
+        if (provider == null) {
+            refused();
+            throw new UnsupportedOperationException(MESSAGE_UNSUPPORTED);
+        }
         engine = provider.create(this);
+    }
+
+    /** Noted for the source's call, as what the extension makes of the exception is its own. */
+    private static void refused() {
+        Long sourceId = SourceCaller.current();
+        WebViewRefusals refusals = AndroidHost.INSTANCE.getWebViewRefusals();
+        if (sourceId != null && refusals != null) refusals.refused(sourceId);
     }
 
     public static ClassLoader getWebViewClassLoader() {

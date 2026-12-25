@@ -22,24 +22,42 @@ class ExtensionSourceFinder(
     private val warned = ConcurrentHashMap.newKeySet<String>()
 
     override fun find(): Long? {
-        val loader =
-            stack.walk { frames ->
-                frames
-                    .map { it.declaringClass.classLoader }
-                    .filter { it is ExtensionClassLoader }
-                    .findFirst()
-                    .orElse(null)
-            }
-        // All its sources, also in languages it doesn't offer: any of them may be the caller.
-        val sources = extensions.list().firstOrNull { loader != null && it.classLoader === loader }?.sources
-        sources?.singleOrNull()?.let { return it.id }
+        val loader = callingExtension()
+        val sources = sourcesOf(loader)
+        sources?.singleOrNull()?.let { return it }
         val name = loader?.name ?: "unknown code"
-        if (warned.add(name)) {
-            log.warn(
-                "Can't tell which source of {} uses a WebView or CookieManager on a thread of its own; its pages and cookies are refused",
-                name,
-            )
+        // An extension isn't listed until it has loaded.
+        val cause =
+            when {
+                loader == null -> "outside any extension"
+                sources == null -> "while it loads, before its sources are known"
+                else -> "on a thread of its own, and it doesn't have exactly one source"
+            }
+        if (warned.add("$name: $cause")) {
+            log.warn("Can't tell which source of {} uses a WebView or CookieManager {}; its pages and cookies are refused", name, cause)
         }
         return null
     }
+
+    /** The sources of the calling code's extension, any of which may be the caller. Empty when unknown. */
+    fun candidates(): List<Long> = sourcesOf(callingExtension()).orEmpty()
+
+    private fun callingExtension(): ClassLoader? =
+        stack.walk { frames ->
+            frames
+                .map { it.declaringClass.classLoader }
+                .filter { it is ExtensionClassLoader }
+                .findFirst()
+                .orElse(null)
+        }
+
+    /** All of them, also in languages the extension doesn't offer; null when [loader]'s extension isn't listed. */
+    private fun sourcesOf(loader: ClassLoader?): List<Long>? =
+        loader?.let { wanted ->
+            extensions
+                .list()
+                .firstOrNull { it.classLoader === wanted }
+                ?.sources
+                ?.map { it.id }
+        }
 }

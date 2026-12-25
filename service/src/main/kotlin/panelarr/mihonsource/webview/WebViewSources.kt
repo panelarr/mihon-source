@@ -26,29 +26,29 @@ fun interface WebViewSources {
 }
 
 /**
- * Remembers when a source's WebView last found the browser unreachable, so a failed call can
- * be told apart from the site's own failure and reported as `WEBVIEW_UNAVAILABLE`.
+ * Remembers what last went wrong with each source's WebViews (an unreachable browser, or a
+ * refused view), so a failed call can be told apart from the site's own failure.
  */
-class WebViewOutages {
-    private class Outage(
+class WebViewNotes {
+    private class Note(
         val atNanos: Long,
         val message: String,
     )
 
-    private val outages = ConcurrentHashMap<Long, Outage>()
+    private val notes = ConcurrentHashMap<Long, Note>()
 
     fun record(
         sourceId: Long,
         message: String,
     ) {
-        outages[sourceId] = Outage(System.nanoTime(), message)
+        notes[sourceId] = Note(System.nanoTime(), message)
     }
 
-    /** Why [sourceId]'s WebView couldn't reach the browser at or after [sinceNanos] (`System.nanoTime`), or null. */
+    /** What was noted for [sourceId] at or after [sinceNanos] (`System.nanoTime`), or null. */
     fun since(
         sourceId: Long,
         sinceNanos: Long,
-    ): String? = outages[sourceId]?.takeIf { it.atNanos - sinceNanos >= 0 }?.message
+    ): String? = notes[sourceId]?.takeIf { it.atNanos - sinceNanos >= 0 }?.message
 }
 
 /**
