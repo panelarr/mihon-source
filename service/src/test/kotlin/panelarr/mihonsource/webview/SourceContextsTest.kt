@@ -259,6 +259,8 @@ class SourceContextsTest {
         eventually { fake.sent("Fetch.continueWithAuth").size == 1 }
         // Asked again for the same request: the credentials were refused, so give up rather than loop.
         challenge("r1", "Proxy")
+        // Each answer is sent from its own coroutine, so wait for the second before asking about r2: the order is then fixed.
+        eventually { fake.sent("Fetch.continueWithAuth").size == 2 }
         challenge("r2", "Server")
         eventually { fake.sent("Fetch.continueWithAuth").size == 3 }
         val answers =
