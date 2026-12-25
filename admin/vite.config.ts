@@ -61,6 +61,9 @@ export default defineConfig(({ command, mode }) => {
       setupFiles: ["src/test/setup.ts"],
       include: ["src/**/*.test.{ts,tsx}"],
       restoreMocks: true,
+      // Longer than asyncUtilTimeout (5 s, see src/test/setup.ts), so a slow findBy* fails with its
+      // "Unable to find ..." message instead of vitest cutting the test off first.
+      testTimeout: 15_000,
     },
   };
 });
