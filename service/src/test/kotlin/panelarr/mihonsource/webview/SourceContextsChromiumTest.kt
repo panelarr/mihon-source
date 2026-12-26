@@ -33,6 +33,7 @@ import panelarr.mihonsource.compat.SourceCaller
 import panelarr.mihonsource.config.WebViewConfig
 import panelarr.mihonsource.fixtures.FakeSite
 import panelarr.mihonsource.fixtures.HeadlessChromium
+import panelarr.mihonsource.network.CookieImport
 import panelarr.mihonsource.network.EffectiveProfile
 import panelarr.mihonsource.network.FileCookieJar
 import panelarr.mihonsource.network.JarCookieStore
@@ -190,6 +191,28 @@ class SourceContextsChromiumTest {
         val agent = "PanelarrTest/1 (+${site.baseUrl.toHttpUrl().host})"
         assertEquals(agent, site.requestsTo("/echo").last().headers["User-Agent"])
         assertEquals("\"$agent\"", evaluate(view, "navigator.userAgent"))
+    }
+
+    @Test
+    fun `imported cookies reach a WebView, and after a clear an open view neither keeps nor restores them`(
+        @TempDir dir: Path,
+    ) {
+        val jar = source(5, dir)
+        val host = site.baseUrl.toHttpUrl()
+        jar.replace(CookieImport(setOf(host.host)).header("login=imported", host).cookies)
+        val view = load(5, "${site.baseUrl}/echo")
+        assertEquals("login=imported", cookieHeader("/echo"))
+
+        jar.erase()
+        // The page from before the clear changes its copy, then the view goes elsewhere.
+        evaluate(view, "document.cookie = 'login=restored; path=/'")
+        assertTrue(jar.all().isEmpty())
+        val recorder = view.webViewClient as Recorder
+        view.loadUrl("${site.baseUrl}/echo?again")
+        assertEquals("finished ${site.baseUrl}/echo?again", recorder.next())
+        assertNull(cookieHeader("/echo"))
+        close(view)
+        assertTrue(jar.all().isEmpty())
     }
 
     @Test

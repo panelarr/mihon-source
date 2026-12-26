@@ -498,6 +498,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/sources/{sourceId}/cookies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description ListSourceCookies lists the cookies in a source's jar, without their values. */
+        get: operations["MihonIntegrationsService_ListSourceCookies"];
+        put?: never;
+        post?: never;
+        /**
+         * @description ClearSourceCookies removes a source's cookies, all of them or one domain's. It can't
+         *      be undone. Requests and WebViews already running can't bring them back.
+         */
+        delete: operations["MihonIntegrationsService_ClearSourceCookies"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/sources/{sourceId}/cookies/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description ImportSourceCookies adds cookies from a browser to a source's jar, replacing those
+         *      with the same name, domain and path. Only cookies of the source's own sites are taken:
+         *      its hosts and others under their registrable domain. The source's cached results are
+         *      dropped. Values are never echoed, also not in errors.
+         */
+        post: operations["MihonIntegrationsService_ImportSourceCookies"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/sources/{sourceId}/health-check": {
         parameters: {
             query?: never;
@@ -1479,6 +1522,12 @@ export interface components {
         "panelarr.mihon.v1.CheckSourcesResponse": {
             results?: components["schemas"]["panelarr.mihon.v1.SourceCheck"][];
         };
+        "panelarr.mihon.v1.ClearSourceCookiesResponse": {
+            /** Format: uint32 */
+            removed?: number;
+            /** @description When set, the jar is shared: the other sources using it lost these cookies too. */
+            sharedCookieJar?: string;
+        };
         "panelarr.mihon.v1.Client": {
             id?: string;
             name?: string;
@@ -1491,6 +1540,23 @@ export interface components {
             rotatedAt?: string;
             /** Format: date-time */
             lastUsedAt?: string;
+        };
+        /** @description Cookie describes a stored cookie. It deliberately has no value. */
+        "panelarr.mihon.v1.Cookie": {
+            name?: string;
+            domain?: string;
+            path?: string;
+            /**
+             * Format: date-time
+             * @description Unset for a session cookie.
+             */
+            expiresAt?: string;
+            secure?: boolean;
+            httpOnly?: boolean;
+            /** @description Sent to the domain itself only, not to its subdomains. */
+            hostOnly?: boolean;
+            /** @description "Strict", "Lax", "None" or empty when unset. */
+            sameSite?: string;
         };
         "panelarr.mihon.v1.CreateClientRequest": {
             name?: string;
@@ -1593,6 +1659,27 @@ export interface components {
              *      the environment variables. Ignored in SetHealthCheckSchedule.
              */
             source?: string;
+        };
+        "panelarr.mihon.v1.ImportSourceCookiesRequest": {
+            sourceId?: string;
+            /**
+             * Format: enum
+             * @enum {string}
+             */
+            format?: "COOKIE_FORMAT_UNSPECIFIED" | "COOKIE_FORMAT_NETSCAPE" | "COOKIE_FORMAT_JSON" | "COOKIE_FORMAT_HEADER";
+            /** @description At most 1 MiB and 3000 cookies. */
+            text?: string;
+            /** @description For COOKIE_FORMAT_HEADER: the URL the header was sent to. Default: the source's home page. */
+            url?: string;
+        };
+        "panelarr.mihon.v1.ImportSourceCookiesResponse": {
+            /** Format: uint32 */
+            imported?: number;
+            /** @description How many entries were skipped, by reason. */
+            skippedCounts?: components["schemas"]["panelarr.mihon.v1.SkippedCookieCount"][];
+            /** @description The first 100 skipped entries. */
+            skipped?: components["schemas"]["panelarr.mihon.v1.SkippedCookie"][];
+            sharedCookieJar?: string;
         };
         "panelarr.mihon.v1.InstallExtensionRequest": {
             /** @description http(s) URL of a .jar or .apk. */
@@ -1741,6 +1828,11 @@ export interface components {
         "panelarr.mihon.v1.ListSolversResponse": {
             solvers?: components["schemas"]["panelarr.mihon.v1.Solver"][];
         };
+        "panelarr.mihon.v1.ListSourceCookiesResponse": {
+            cookies?: components["schemas"]["panelarr.mihon.v1.Cookie"][];
+            /** @description Name of the shared jar the source's profile uses; empty when the jar is its own. */
+            sharedCookieJar?: string;
+        };
         "panelarr.mihon.v1.ListStoresResponse": {
             stores?: components["schemas"]["panelarr.mihon.v1.Store"][];
         };
@@ -1868,6 +1960,29 @@ export interface components {
         };
         "panelarr.mihon.v1.SetHealthCheckScheduleResponse": {
             schedule?: components["schemas"]["panelarr.mihon.v1.HealthCheckSchedule"];
+        };
+        "panelarr.mihon.v1.SkippedCookie": {
+            /**
+             * Format: enum
+             * @enum {string}
+             */
+            reason?: "COOKIE_SKIP_REASON_UNSPECIFIED" | "COOKIE_SKIP_REASON_INVALID" | "COOKIE_SKIP_REASON_EXPIRED" | "COOKIE_SKIP_REASON_OTHER_SITE";
+            /**
+             * Format: uint32
+             * @description Line number in a cookies.txt, else the entry's number, from 1.
+             */
+            position?: number;
+            /** @description Empty when the entry couldn't be read. */
+            name?: string;
+        };
+        "panelarr.mihon.v1.SkippedCookieCount": {
+            /**
+             * Format: enum
+             * @enum {string}
+             */
+            reason?: "COOKIE_SKIP_REASON_UNSPECIFIED" | "COOKIE_SKIP_REASON_INVALID" | "COOKIE_SKIP_REASON_EXPIRED" | "COOKIE_SKIP_REASON_OTHER_SITE";
+            /** Format: uint32 */
+            count?: number;
         };
         "panelarr.mihon.v1.Solver": {
             /** @description Identifier chosen by the admin: lowercase letters, digits and dashes. */
@@ -3352,6 +3467,79 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["panelarr.mihon.v1.DeleteSolverResponse"];
+                };
+            };
+        };
+    };
+    MihonIntegrationsService_ListSourceCookies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sourceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["panelarr.mihon.v1.ListSourceCookiesResponse"];
+                };
+            };
+        };
+    };
+    MihonIntegrationsService_ClearSourceCookies: {
+        parameters: {
+            query?: {
+                /** @description Remove only this domain's cookies and its subdomains'. Empty removes everything. */
+                domain?: string;
+            };
+            header?: never;
+            path: {
+                sourceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["panelarr.mihon.v1.ClearSourceCookiesResponse"];
+                };
+            };
+        };
+    };
+    MihonIntegrationsService_ImportSourceCookies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sourceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["panelarr.mihon.v1.ImportSourceCookiesRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["panelarr.mihon.v1.ImportSourceCookiesResponse"];
                 };
             };
         };
