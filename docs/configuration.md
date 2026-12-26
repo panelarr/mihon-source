@@ -38,7 +38,7 @@ Network settings are managed in the admin UI (Integrations) or with `MihonIntegr
 2. A **network profile** uses at most one solver, plus an optional proxy, user agent, headers, rate limit, concurrency limit, timeouts and cookie jar.
 3. A profile applies to the sources **assigned** to it, or, as the **default profile**, to every source without an assignment.
 
-A profile's connect, read and call timeouts replace those of the source's client, which default to 30 seconds to connect, 30 seconds per read and 2 minutes for a whole request; the read timeout applies to writes too. The call timeout covers the whole request, a challenge solve and the reading of the body included; a wait for the rate or concurrency limit counts towards it but isn't cut short. mihon-source also limits a whole source operation to 2 minutes.
+A profile's connect, read and call timeouts replace those of the source's client, which default to 30 seconds to connect, 30 seconds per read and 2 minutes for a whole request; the read timeout applies to writes too. A profile's call timeout also replaces a longer one an extension sets, so a short value can break extensions that need more time. The call timeout covers the whole request, a challenge solve and the reading of the body included; a wait for the rate or concurrency limit counts towards it but isn't cut short. mihon-source also limits a whole source operation to 2 minutes.
 
 Each source uses, in order: a profile pushed by a host (`SetNetworkProfile`), its assigned profile, the default profile, or a direct connection with no solver.
 

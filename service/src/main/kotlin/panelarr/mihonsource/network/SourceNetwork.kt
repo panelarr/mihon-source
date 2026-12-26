@@ -275,6 +275,32 @@ class SourceNetwork(
                 .apply { solution.userAgent?.let { header(USER_AGENT, it) } }
                 .build()
         val retried = chain.proceed(retry)
+        try {
+            return answer(call, retried, retry, solver, solution, profile)
+        } catch (
+            @Suppress("TooGenericExceptionCaught") e: Throwable,
+        ) {
+            // An open response keeps its connection, and OkHttp then reports a call that ran out
+            // of time as cancelled.
+            retried.close()
+            throw e
+        }
+    }
+
+    /**
+     * What a request gets after its challenge was solved: [retried], or the solver's own copy of
+     * the page. Closes [retried] when it returns something else; the caller closes it on failure.
+     */
+    private fun answer(
+        call: Call,
+        retried: Response,
+        retry: Request,
+        solver: SolverSettings,
+        solution: Solution,
+        profile: EffectiveProfile,
+    ): Response {
+        val url = retry.url.toString()
+        val host = retry.url.host
         // The solver only ever GETs, so its page must not pass for the answer to another method.
         val wantsPage = solver.asResponseFallback && retry.method == "GET" && Challenges.isChallenge(retried)
         if (!wantsPage) return retried
@@ -283,12 +309,7 @@ class SourceNetwork(
             if (solution.requestedUrl == url) {
                 solution
             } else {
-                try {
-                    cleared(call, host) { networks.solvers.solvePage(solver, url, host, profile.proxy, it) }
-                } catch (e: ChallengeException) {
-                    retried.close()
-                    throw e
-                }
+                cleared(call, host) { networks.solvers.solvePage(solver, url, host, profile.proxy, it) }
             }
         val html = own.html ?: return retried
         retried.close()

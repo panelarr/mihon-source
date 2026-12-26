@@ -21,6 +21,7 @@ import okhttp3.Request
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
 import panelarr.mihonsource.secret.SecretBox
+import java.io.IOException
 import java.io.InterruptedIOException
 import java.nio.file.Path
 import java.util.Collections
@@ -29,6 +30,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 import kotlin.test.Test
@@ -256,6 +258,66 @@ class SolverQueueTest {
     }
 
     @Test
+    fun `a call that times out waiting for its own page frees its connection`() {
+        val client = client()
+        val hurried = client.newBuilder().callTimeout(OWN_PAGE_MILLIS, TimeUnit.MILLISECONDS).build()
+        hold("/a", "/b")
+        val a = client.start("/a")
+        eventually { asked.size == 1 }
+        // Joins the clearance solve of /a, then waits for the page of its own.
+        val b = hurried.start("/b")
+        eventually { solvers.waiting() == 2 }
+        release("/a")
+        assertEquals(page("/a"), a.body())
+
+        assertFailsWith<InterruptedIOException> { b.body() }
+        assertEquals(listOf("/a", "/b"), asked.toList())
+        assertEquals(0, client.connectionPool.connectionCount() - client.connectionPool.idleConnectionCount())
+    }
+
+    @Test
+    fun `a caller whose solve is skipped before it looks again has given up, not failed`() {
+        val settings = SolverSettings("s", "Solver", SolverSettings.Type.FLARESOLVERR, solver.url("/").toString())
+
+        fun solvePage(
+            path: String,
+            waiter: SolveWaiter,
+        ) = solvers.solvePage(settings, site.url(path).toString(), site.hostName, null, waiter)
+
+        fun patient() = SolveWaiter({ false }, {})
+        hold("/x")
+        val x = executor.submit<Solution> { solvePage("/x", patient()) }
+        eventually { asked.size == 1 }
+        val caller = Thread.currentThread()
+        val gone = AtomicBoolean()
+        lateinit var next: Future<Solution>
+        // The caller's first look finds it alive. Before it starts to wait, it gives up, the
+        // solver is freed and the queue has moved past its solve.
+        val leaver =
+            SolveWaiter(
+                isGone = {
+                    if (Thread.currentThread() === caller && !gone.getAndSet(true)) {
+                        next = executor.submit<Solution> { solvePage("/c", patient()) }
+                        eventually { solvers.queued() == 2 }
+                        release("/x")
+                        eventually { "/c" in asked }
+                        false
+                    } else {
+                        gone.get()
+                    }
+                },
+                keepLate = {},
+            )
+
+        val failure = assertFailsWith<IOException> { solvePage("/b", leaver) }
+
+        assertFalse(failure is SolverException, "reported as a failed solve: ${failure.message}")
+        assertEquals(page("/x"), x.get(WAIT_SECONDS, TimeUnit.SECONDS).html)
+        assertEquals(page("/c"), next.get(WAIT_SECONDS, TimeUnit.SECONDS).html)
+        assertEquals(listOf("/x", "/c"), asked.toList())
+    }
+
+    @Test
     fun `the clearance of a solve nobody waited out is kept`() {
         val client = client()
         hold("/a")
@@ -304,6 +366,7 @@ class SolverQueueTest {
         const val WAIT_SECONDS = 20L
         const val POLL_MILLIS = 10L
         const val SHORT_MILLIS = 300L
+        const val OWN_PAGE_MILLIS = 3_000L
         const val ROUNDS = 20
         const val CALLERS = 24
         const val PAGES = 6

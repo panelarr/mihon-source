@@ -191,6 +191,8 @@ class SolverClient(
                 } catch (e: TimeoutException) {
                     continue
                 } catch (e: ExecutionException) {
+                    // A solve skipped since the last look is no answer to the request that left it.
+                    if (waiter.isGone()) break
                     val cause = e.cause
                     throw cause as? SolverException ?: SolverException("solver failed: ${cause?.message}", cause)
                 }
