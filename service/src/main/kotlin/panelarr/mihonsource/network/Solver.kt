@@ -17,9 +17,14 @@ import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** What a solver returned: clearance cookies, the user agent they're bound to, and the page. */
 data class Solution(
+    /** The URL the solver was asked for: [html] answers no other. [url] may differ after a redirect. */
+    val requestedUrl: String,
     val url: String,
     val status: Int,
     val userAgent: String?,
@@ -44,10 +49,24 @@ class SolverException(
     cause: Throwable? = null,
 ) : IOException(message, cause)
 
+/** A request that waits for a solve. */
+class SolveWaiter(
+    /** True once the request was cancelled or ran into its call timeout: it waits no longer. */
+    val isGone: () -> Boolean,
+    /** Keeps the clearance of a solve that ends after the request stopped waiting for it. */
+    val keepLate: (Solution) -> Unit,
+)
+
 /**
  * Talks to FlareSolverr-compatible solvers (FlareSolverr, Byparr). Solves for the same
  * solver and host are coalesced: while one is running, other requests wait for its
- * result instead of starting their own.
+ * result instead of starting their own. The clearance in that result serves them all, the
+ * page doesn't: it is one URL's, so [solvePage] gets another URL's. A solver is only ever
+ * asked once at a time for a host.
+ *
+ * A solve belongs to the requests waiting for it. One that gives up stops waiting at once;
+ * a queued solve that nobody waits for any more is skipped when its turn comes. A solve
+ * the solver already has is left to finish, as the solver would go on with it anyway.
  */
 class SolverClient(
     private val http: OkHttpClient,
@@ -55,40 +74,135 @@ class SolverClient(
 ) {
     private val log = LoggerFactory.getLogger(SolverClient::class.java)
     private val json = Json { ignoreUnknownKeys = true }
-    private val inFlight = ConcurrentHashMap<String, CompletableFuture<Solution>>()
 
+    /** The solves queued or running, by what they are for. */
+    private val inFlight = ConcurrentHashMap<String, Flight>()
+
+    /** The last solve queued for each solver and host. */
+    private val turns = ConcurrentHashMap<String, CompletableFuture<Unit>>()
+    private val worker = Executors.newVirtualThreadPerTaskExecutor()
+
+    private class Flight {
+        val result = CompletableFuture<Solution>()
+        val waiters: MutableSet<SolveWaiter> = ConcurrentHashMap.newKeySet()
+
+        @Volatile
+        var started = false
+    }
+
+    /** Solves waiting for their turn. */
+    internal fun queued(): Int = inFlight.values.count { !it.started }
+
+    /** Requests waiting for a solve. */
+    internal fun waiting(): Int = inFlight.values.sumOf { it.waiters.size }
+
+    /** A solution with a clearance for [host]; its page may be for another URL than [url]. */
     fun solve(
         solver: SolverSettings,
         url: String,
         host: String,
         proxy: EffectiveProfile.Proxy?,
+        waiter: SolveWaiter,
     ): Solution {
-        val key = "${solver.id}|${solver.url}|$host"
-        val mine = CompletableFuture<Solution>()
-        val running = inFlight.putIfAbsent(key, mine)
-        if (running != null) return await(running)
-        try {
-            mine.complete(request(solver, url, proxy))
-            metrics?.solve(solver.id, "ok")
-        } catch (
-            @Suppress("TooGenericExceptionCaught") e: Exception,
-        ) {
-            metrics?.solve(solver.id, "error")
-            mine.completeExceptionally(e)
-        } finally {
-            inFlight.remove(key, mine)
-        }
-        return await(mine)
+        val key = hostKey(solver, host)
+        return coalesced(key, key, solver, waiter) { request(solver, url, proxy) }
     }
 
-    @Suppress("SwallowedException") // The cause is unwrapped and rethrown.
-    private fun await(future: CompletableFuture<Solution>): Solution =
-        try {
-            future.get()
-        } catch (e: ExecutionException) {
-            val cause = e.cause
-            throw cause as? SolverException ?: SolverException("solver failed: ${cause?.message}", cause)
+    /** A solution whose page is [url]'s. Requests for the same URL share it. */
+    fun solvePage(
+        solver: SolverSettings,
+        url: String,
+        host: String,
+        proxy: EffectiveProfile.Proxy?,
+        waiter: SolveWaiter,
+    ): Solution {
+        val turn = hostKey(solver, host)
+        return coalesced("$turn|$url", turn, solver, waiter) { request(solver, url, proxy) }
+    }
+
+    private fun hostKey(
+        solver: SolverSettings,
+        host: String,
+    ) = "${solver.id}|${solver.url}|$host"
+
+    /** Waits for the solve of [key], queueing it in [turn]'s line if there is none yet. */
+    private fun coalesced(
+        key: String,
+        turn: String,
+        solver: SolverSettings,
+        waiter: SolveWaiter,
+        solve: () -> Solution,
+    ): Solution {
+        var created: Flight? = null
+        // Joining, and the check in [run] whether anyone still waits, exclude each other.
+        val flight =
+            inFlight.compute(key) { _, current ->
+                (current ?: Flight().also { created = it }).also { it.waiters += waiter }
+            }!!
+        // One at a time for a host, first come first served.
+        created?.let { new ->
+            turns.compute(turn) { _, last ->
+                (last ?: CompletableFuture.completedFuture(Unit)).handleAsync({ _, _ -> run(key, new, solver, solve) }, worker)
+            }
         }
+        return await(flight, waiter)
+    }
+
+    /** Runs [flight]'s solve now that its turn has come, unless every request for it has given up. */
+    private fun run(
+        key: String,
+        flight: Flight,
+        solver: SolverSettings,
+        solve: () -> Solution,
+    ) {
+        val wanted = inFlight.compute(key) { _, _ -> flight.takeIf { it.waiters.any { waiter -> !waiter.isGone() } } }
+        if (wanted == null) {
+            flight.result.completeExceptionally(SolverException("nobody waits for this solve"))
+            return
+        }
+        flight.started = true
+        try {
+            val solution = solve()
+            metrics?.solve(solver.id, "ok")
+            flight.result.complete(solution)
+        } catch (
+            @Suppress("TooGenericExceptionCaught") e: Throwable,
+        ) {
+            metrics?.solve(solver.id, "error")
+            flight.result.completeExceptionally(e)
+        } finally {
+            inFlight.remove(key, flight)
+        }
+    }
+
+    /**
+     * Waits for [flight] while [waiter]'s request is alive. A call's timeout and cancellation
+     * only set a flag on a blocking call, so it is looked at from time to time.
+     */
+    @Suppress("SwallowedException") // The cause is unwrapped and rethrown.
+    private fun await(
+        flight: Flight,
+        waiter: SolveWaiter,
+    ): Solution {
+        try {
+            while (!waiter.isGone()) {
+                try {
+                    return flight.result.get(GONE_CHECK_MILLIS, TimeUnit.MILLISECONDS)
+                } catch (e: TimeoutException) {
+                    continue
+                } catch (e: ExecutionException) {
+                    // A solve skipped since the last look is no answer to the request that left it.
+                    if (waiter.isGone()) break
+                    val cause = e.cause
+                    throw cause as? SolverException ?: SolverException("solver failed: ${cause?.message}", cause)
+                }
+            }
+            flight.result.thenAccept(waiter.keepLate)
+            throw IOException("Canceled")
+        } finally {
+            flight.waiters -= waiter
+        }
+    }
 
     private fun request(
         solver: SolverSettings,
@@ -137,6 +251,7 @@ class SolverClient(
             }
             val s = parsed.solution
             return Solution(
+                requestedUrl = url,
                 url = s.url ?: url,
                 status = s.status ?: 0,
                 userAgent = s.userAgent,
@@ -168,5 +283,6 @@ class SolverClient(
         val JSON = "application/json".toMediaType()
         const val DEFAULT_MAX_TIMEOUT_SECONDS = 60L
         const val EXTRA_WAIT_SECONDS = 15L
+        const val GONE_CHECK_MILLIS = 50L
     }
 }

@@ -5,6 +5,7 @@ package panelarr.mihonsource.mihon
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
+import com.google.rpc.ErrorInfo
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.FilterList
@@ -15,6 +16,7 @@ import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import io.grpc.Status
 import io.grpc.StatusException
+import io.grpc.protobuf.StatusProto
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -77,7 +79,10 @@ class MihonSourcesTest {
         override suspend fun getPageList(chapter: SChapter): List<Page> = TODO()
     }
 
-    private fun sources(callTimeout: Duration = Duration.ofMinutes(2)): Pair<MihonSources, MihonSource> {
+    private fun sources(
+        callTimeout: Duration = Duration.ofMinutes(2),
+        webViewConfigured: Boolean = false,
+    ): Pair<MihonSources, MihonSource> {
         val record =
             ExtensionRecord(
                 pkgName = "panelarr.testext.site",
@@ -93,7 +98,7 @@ class MihonSourcesTest {
                 installedAt = "",
             )
         val extensions = ExtensionManager(dir, { _, _, _ -> emptyList() })
-        return MihonSources(extensions, callTimeout = callTimeout) to MihonSource(Site, record)
+        return MihonSources(extensions, callTimeout = callTimeout, webViewConfigured = webViewConfigured) to MihonSource(Site, record)
     }
 
     private fun failure(
@@ -123,6 +128,30 @@ class MihonSourcesTest {
     }
 
     @Test
+    fun `a stored NEEDS_WEBVIEW result is left out once a browser is configured`() {
+        fun health(
+            webViewConfigured: Boolean,
+            reason: String,
+        ): String? {
+            val (sources, source) = sources(webViewConfigured = webViewConfigured)
+            sources.healthOf = {
+                SourceHealthService.Health(
+                    ok = false,
+                    reason = reason,
+                    message = "stored",
+                    latencyMillis = 1,
+                    checkedAt = "2026-01-01T00:00:00Z",
+                )
+            }
+            val proto = sources.toProto(source)
+            return if (proto.hasHealth()) proto.health.reason else null
+        }
+        assertNull(health(webViewConfigured = true, reason = SourceProber.NEEDS_WEBVIEW))
+        assertEquals(SourceProber.NEEDS_WEBVIEW, health(webViewConfigured = false, reason = SourceProber.NEEDS_WEBVIEW))
+        assertEquals("SOURCE_DOWN", health(webViewConfigured = true, reason = "SOURCE_DOWN"))
+    }
+
+    @Test
     fun `an outage another call noted doesn't replace the site's own answer`() {
         val sources = sources()
         sources.first.webViewOutage = { _, _ -> "unreachable" }
@@ -140,6 +169,24 @@ class MihonSourcesTest {
         assertEquals("NOT_FOUND", SourceErrors.outcome(failure(HttpException(404), sources)))
         assertEquals("SOURCE_DOWN", SourceErrors.outcome(failure(ConnectException("refused"), sources)))
         assertEquals("SOURCE_DOWN", SourceErrors.outcome(failure(SocketTimeoutException("timeout"), sources)))
+    }
+
+    @Test
+    fun `only a view refused with a browser says its source was unknown`() {
+        fun detail(webViewConfigured: Boolean): String? {
+            val sources = sources(webViewConfigured = webViewConfigured)
+            sources.first.webViewRefusal = { _, _ -> "no WebView here" }
+            val refused = failure(IOException("wrapped"), sources)
+            assertEquals("UNSUPPORTED", SourceErrors.outcome(refused))
+            return StatusProto
+                .fromThrowable(refused)!!
+                .detailsList
+                .single { it.`is`(ErrorInfo::class.java) }
+                .unpack(ErrorInfo::class.java)
+                .metadataMap[SourceErrors.DETAIL]
+        }
+        assertEquals(SourceErrors.WEBVIEW_SOURCE_UNKNOWN, detail(webViewConfigured = true))
+        assertNull(detail(webViewConfigured = false))
     }
 
     @Test

@@ -38,6 +38,9 @@ object SourceErrors {
     /** A failure reason health reports for WebView sources whose browser service is unreachable. */
     const val WEBVIEW_UNAVAILABLE = "WEBVIEW_UNAVAILABLE"
 
+    /** The [DETAIL] of a WebView refused because nobody could tell which source it worked for. */
+    const val WEBVIEW_SOURCE_UNKNOWN = "WEBVIEW_SOURCE_UNKNOWN"
+
     /** The ErrorInfo metadata key that refines a contract reason, e.g. with [WEBVIEW_UNAVAILABLE]. */
     const val DETAIL = "detail"
     private val log = LoggerFactory.getLogger(SourceErrors::class.java)
@@ -173,6 +176,21 @@ object SourceErrors {
     fun notFound(message: String): StatusException = status(Code.NOT_FOUND, "NOT_FOUND", message)
 
     fun unsupported(message: String): StatusException = status(Code.UNIMPLEMENTED, "UNSUPPORTED", message)
+
+    /**
+     * The source's WebView was refused. [sourceUnknown] adds the [DETAIL] that tells the
+     * refusal for want of a source apart from the one for want of a browser.
+     */
+    fun webViewRefused(
+        message: String,
+        sourceUnknown: Boolean,
+    ): StatusException =
+        status(
+            Code.UNIMPLEMENTED,
+            "UNSUPPORTED",
+            message,
+            metadata = if (sourceUnknown) mapOf(DETAIL to WEBVIEW_SOURCE_UNKNOWN) else emptyMap(),
+        )
 
     private fun status(
         code: Code,

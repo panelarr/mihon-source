@@ -96,11 +96,12 @@ class SourceContextsTest {
         loadTimeout: Duration = Duration.ofSeconds(5),
         idleTimeout: Duration = Duration.ofMinutes(5),
         candidates: List<Long> = emptyList(),
+        onSourceUnknown: () -> Unit = {},
     ): CdpWebViewProvider {
         val config = WebViewConfig(url, maxPages = maxPages, loadTimeout = loadTimeout, idleTimeout = idleTimeout)
         val browser = CdpBrowser(config).also { browsers += it }
         val sources = WebViewSources { id -> settings[id] ?: fail("no settings for source $id") }
-        return CdpWebViewProvider(browser, config, sources, candidates = { candidates }).also {
+        return CdpWebViewProvider(browser, config, sources, onSourceUnknown = onSourceUnknown, candidates = { candidates }).also {
             AndroidHost.webViewProvider = it
         }
     }
@@ -200,6 +201,23 @@ class SourceContextsTest {
         assertEquals("finished http://site.example/", recorder.next())
         assertTrue(fake.sent("Target.createBrowserContext").isEmpty())
         assertTrue(fake.sent("Page.navigate").isEmpty())
+    }
+
+    @Test
+    fun `a refused view is counted once, however often it loads and however many sources it may belong to`() {
+        var refused = 0
+        provider(fake().url, candidates = listOf(1, 2), onSourceUnknown = { refused++ })
+        source(1)
+        val (view, recorder) = view(null)
+        repeat(2) {
+            view.loadUrl("http://site.example/")
+            assertContains(recorder.next(), "can't tell which source this WebView works for")
+            assertEquals("finished http://site.example/", recorder.next())
+        }
+        val (known, events) = view(1)
+        known.loadUrl("http://site.example/")
+        assertEquals("finished http://site.example/", events.next())
+        assertEquals(1, refused)
     }
 
     @Test
@@ -542,6 +560,40 @@ class SourceContextsTest {
                 ),
             )
         }
+
+    @Test
+    fun `after a clear an open view moves to a new context, and the old one writes nothing back`() {
+        val fake = fake()
+        var renewed = false
+        fake.handler = { command ->
+            if (command.method == "Storage.getCookies" && renewed) FakeCdp.Result(cookies("session" to "renewed")) else null
+        }
+        provider(fake.url)
+        val jar = source(1)
+        jar.merge(listOf(Cookie.parse("http://site.example/".toHttpUrl(), "session=old")!!))
+        val (view, recorder) = view(1)
+        view.loadUrl("http://site.example/")
+        assertEquals("finished http://site.example/", recorder.next())
+        val pushed = fake.sent("Storage.setCookies").size
+        assertTrue(pushed > 0)
+
+        jar.erase()
+        // The page still open renews the cookie it holds.
+        renewed = true
+        val result = LinkedBlockingQueue<String>()
+        view.evaluateJavascript("1") { result += it }
+        assertNotNull(result.poll(5, TimeUnit.SECONDS))
+        assertTrue(jar.all().isEmpty())
+
+        renewed = false
+        view.loadUrl("http://site.example/next")
+        assertEquals("finished http://site.example/next", recorder.next())
+        val contexts = fake.contextsOfTargets()
+        assertEquals(2, contexts.size)
+        assertNotEquals(contexts[0], contexts[1])
+        assertEquals(pushed, fake.sent("Storage.setCookies").size, "the new context got no cookie")
+        assertTrue(jar.all().isEmpty())
+    }
 
     @Test
     fun `a context whose creation was cancelled is still closed when idle`() {

@@ -108,9 +108,9 @@ class WebViewSourceTest {
         )
 
     @Test
-    fun `the source is flagged as a WebView source`() {
+    fun `with a browser the source doesn't report that it needs one`() {
         val source = runBlocking { api.listSources(listSourcesRequest {}) }.sourcesList.single { it.id == id }
-        assertTrue(SourceCapability.SOURCE_CAPABILITY_NEEDS_WEBVIEW in source.capabilitiesList)
+        assertFalse(SourceCapability.SOURCE_CAPABILITY_NEEDS_WEBVIEW in source.capabilitiesList)
     }
 
     @Test

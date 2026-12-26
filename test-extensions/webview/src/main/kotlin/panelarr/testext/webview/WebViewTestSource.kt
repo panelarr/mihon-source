@@ -15,6 +15,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.source.Source
+import eu.kanade.tachiyomi.source.SourceFactory
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
@@ -50,9 +52,10 @@ import java.util.concurrent.TimeUnit
  * - pages: `onPageStarted`, and a cookie the page sets, read through `CookieManager` and
  *   sent with a plain OkHttp request.
  */
-class WebViewTestSource : HttpSource() {
+class WebViewTestSource(
+    override val lang: String = "en",
+) : HttpSource() {
     override val name = "WebView Test"
-    override val lang = "en"
     override val supportsLatest = false
 
     override val baseUrl: String
@@ -333,6 +336,11 @@ class WebViewTestSource : HttpSource() {
             "Mozilla/5.0 (Linux; Android 14; Test) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36"
         private const val TIMEOUT_SECONDS = 30L
     }
+}
+
+/** The same source in two languages, for tests of an extension with several sources. */
+class WebViewTestFactory : SourceFactory {
+    override fun createSources(): List<Source> = listOf(WebViewTestSource("en"), WebViewTestSource("fr"))
 }
 
 /** Extension code reading `CookieManager`, for tests that run it on threads the host doesn't know. */

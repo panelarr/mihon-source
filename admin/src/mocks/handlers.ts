@@ -14,19 +14,24 @@ import type {
   JobRun,
   JsonObject,
   NetworkProfile,
+  SkippedCookie,
   Solver,
+  SourceCookie,
   Store,
 } from "../api/types";
+import { headerPairs } from "../lib/cookies";
 import {
   failingSourceIds,
   fakeHash,
   MOCK_ADMIN_TOKEN,
+  type MockCookie,
   mockAvailable,
   mockBrowser,
   mockChapters,
   mockClients,
   mockExtensions,
   mockFilters,
+  mockJars,
   mockJobRuns,
   mockJobs,
   mockPages,
@@ -60,6 +65,8 @@ type Db = {
   jobs: Job[];
   /** Every job's runs, newest first. */
   runs: JobRun[];
+  /** Cookies by jar, with values (never returned). */
+  jars: Map<string, MockCookie[]>;
   nextId: number;
 };
 
@@ -80,6 +87,7 @@ export function createDb(): Db {
     browser: mockBrowser(),
     jobs: mockJobs(),
     runs: mockJobRuns(),
+    jars: mockJars(),
     nextId: 1,
   };
 }
@@ -151,6 +159,114 @@ function fakeImage(ref: string): string {
 <text x="200" y="290" font-family="sans-serif" font-size="28" fill="#fff" text-anchor="middle">MOCK IMAGE</text>
 <text x="200" y="330" font-family="monospace" font-size="14" fill="#fff" text-anchor="middle">${label}</text>
 </svg>`;
+}
+
+/** A cookie as the API returns it: everything but the value. */
+function publicCookie({ value: _value, ...cookie }: MockCookie): SourceCookie {
+  return cookie;
+}
+
+/** The shared jar a source's profile uses, or "" for its own jar. */
+function sharedJarOf(db: Db, sourceId: string): string {
+  const profileId = assignmentFor(db, sourceId).effectiveProfileId ?? "";
+  return db.profiles.find((p) => p.id === profileId)?.sharedCookieJar ?? "";
+}
+
+function jarKey(db: Db, sourceId: string): string {
+  return sharedJarOf(db, sourceId) || `source:${sourceId}`;
+}
+
+/** Whether a cookie's domain is `domain` itself or one of its subdomains. */
+function inDomain(cookieDomain: string, domain: string): boolean {
+  const wanted = domain.replace(/^\./, "");
+  const host = cookieDomain.replace(/^\./, "");
+  return host === wanted || host.endsWith(`.${wanted}`);
+}
+
+/**
+ * A rough reader for the mock: Netscape lines, a JSON array, or `name=value; …` header text. It gives the
+ * same skip reasons as the service; only header text is checked as closely.
+ */
+function parseCookieText(format: string, text: string): { cookies: MockCookie[]; skipped: SkippedCookie[] } {
+  const cookies: MockCookie[] = [];
+  const skipped: SkippedCookie[] = [];
+  const now = Date.now();
+  const skip = (position: number, reason: string, name = "") => {
+    skipped.push({ position, reason, name } as SkippedCookie);
+  };
+  if (format === "COOKIE_FORMAT_NETSCAPE") {
+    for (const [i, raw] of text.split("\n").entries()) {
+      const line = raw.replace(/\r$/, "");
+      if (!line.trim() || (line.startsWith("#") && !line.startsWith("#HttpOnly_"))) continue;
+      const fields = line.replace(/^#HttpOnly_/, "").split("\t");
+      if (fields.length !== 7) {
+        skip(i + 1, "COOKIE_SKIP_REASON_INVALID");
+        continue;
+      }
+      const [domainF = "", , pathF = "/", secureF = "", expiresF = "", nameF = "", valueF = ""] = fields;
+      const expires = Number(expiresF);
+      if (expires > 0 && expires * 1000 < now) {
+        skip(i + 1, "COOKIE_SKIP_REASON_EXPIRED", nameF);
+        continue;
+      }
+      cookies.push({
+        name: nameF,
+        value: valueF,
+        domain: domainF,
+        path: pathF,
+        secure: secureF === "TRUE",
+        hostOnly: fields[1] === "FALSE",
+        httpOnly: line.startsWith("#HttpOnly_"),
+        ...(expires > 0 ? { expiresAt: new Date(expires * 1000).toISOString() } : {}),
+      });
+    }
+  } else if (format === "COOKIE_FORMAT_JSON") {
+    let items: unknown = null;
+    try {
+      items = JSON.parse(text);
+    } catch {
+      items = null;
+    }
+    if (!Array.isArray(items)) {
+      skip(1, "COOKIE_SKIP_REASON_INVALID");
+      return { cookies, skipped };
+    }
+    for (const [i, raw] of items.entries()) {
+      const item = (raw ?? {}) as Record<string, unknown>;
+      const name = typeof item.name === "string" ? item.name : "";
+      if (!name) {
+        skip(i + 1, "COOKIE_SKIP_REASON_INVALID");
+        continue;
+      }
+      const expires = typeof item.expirationDate === "number" ? item.expirationDate : 0;
+      if (expires > 0 && expires * 1000 < now) {
+        skip(i + 1, "COOKIE_SKIP_REASON_EXPIRED", name);
+        continue;
+      }
+      cookies.push({
+        name,
+        value: String(item.value ?? ""),
+        domain: String(item.domain ?? ""),
+        path: String(item.path ?? "/"),
+        secure: item.secure === true,
+        httpOnly: item.httpOnly === true,
+        hostOnly: item.hostOnly === true,
+        ...(expires > 0 ? { expiresAt: new Date(expires * 1000).toISOString() } : {}),
+      });
+    }
+  } else {
+    // Header text. The URL it was sent to is not checked here, so the cookies get the example domain.
+    const byName = new Map<string, MockCookie>();
+    for (const [i, pair] of headerPairs(text).entries()) {
+      if (!pair) {
+        skip(i + 1, "COOKIE_SKIP_REASON_INVALID");
+        continue;
+      }
+      byName.set(pair.name, { ...pair, domain: "example.com", path: "/", hostOnly: true });
+    }
+    cookies.push(...byName.values());
+  }
+  return { cookies, skipped };
 }
 
 function assignmentFor(db: Db, sourceId: string): Assignment {
@@ -814,6 +930,62 @@ export function createHandlers(db: Db = createDb(), latency = 0) {
       if (body.profileId) db.assignments.set(sourceId, body.profileId);
       else db.assignments.delete(sourceId);
       return ok({ assignment: assignmentFor(db, sourceId) });
+    }),
+
+    // ----- cookies (values are never returned) ----------------------------------------
+    http.get(`${base}/admin/sources/:sourceId/cookies`, async ({ request, params }) => {
+      await wait();
+      const denied = guard(request, true);
+      if (denied) return denied;
+      const sourceId = String(params.sourceId);
+      if (!mockSources.some((s) => s.id === sourceId)) return grpcError("NOT_FOUND", `no source ${sourceId}`);
+      return ok({
+        cookies: (db.jars.get(jarKey(db, sourceId)) ?? []).map(publicCookie),
+        sharedCookieJar: sharedJarOf(db, sourceId),
+      });
+    }),
+
+    http.delete(`${base}/admin/sources/:sourceId/cookies`, async ({ request, params }) => {
+      await wait();
+      const denied = guard(request, true);
+      if (denied) return denied;
+      const sourceId = String(params.sourceId);
+      if (!mockSources.some((s) => s.id === sourceId)) return grpcError("NOT_FOUND", `no source ${sourceId}`);
+      const domain = new URL(request.url).searchParams.get("domain") ?? "";
+      const key = jarKey(db, sourceId);
+      const before = db.jars.get(key) ?? [];
+      const kept = domain ? before.filter((cookie) => !inDomain(cookie.domain ?? "", domain)) : [];
+      db.jars.set(key, kept);
+      return ok({ removed: before.length - kept.length, sharedCookieJar: sharedJarOf(db, sourceId) });
+    }),
+
+    http.post(`${base}/admin/sources/:sourceId/cookies/import`, async ({ request, params }) => {
+      await wait();
+      const denied = guard(request, true);
+      if (denied) return denied;
+      const sourceId = String(params.sourceId);
+      if (!mockSources.some((s) => s.id === sourceId)) return grpcError("NOT_FOUND", `no source ${sourceId}`);
+      const body = (await request.json()) as { format?: string; text?: string };
+      if (!body.text?.trim()) return grpcError("INVALID_ARGUMENT", "the text has no cookies");
+      const { cookies, skipped } = parseCookieText(body.format ?? "", body.text);
+      const key = jarKey(db, sourceId);
+      const merged = [...(db.jars.get(key) ?? [])];
+      for (const cookie of cookies) {
+        const at = merged.findIndex(
+          (c) => c.name === cookie.name && c.domain === cookie.domain && c.path === cookie.path,
+        );
+        if (at >= 0) merged[at] = cookie;
+        else merged.push(cookie);
+      }
+      db.jars.set(key, merged);
+      const counts = new Map<string, number>();
+      for (const entry of skipped) counts.set(entry.reason ?? "", (counts.get(entry.reason ?? "") ?? 0) + 1);
+      return ok({
+        imported: cookies.length,
+        skippedCounts: [...counts].map(([reason, count]) => ({ reason, count })),
+        skipped: skipped.slice(0, 100),
+        sharedCookieJar: sharedJarOf(db, sourceId),
+      });
     }),
 
     // ----- jobs -----------------------------------------------------------------------

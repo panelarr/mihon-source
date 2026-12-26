@@ -74,3 +74,33 @@ export const settingsQuery = (sourceId: string) =>
       ((await unwrap(api.GET("/v1/sources/{sourceId}/settings", { params: path(sourceId) }))).values ??
         {}) as JsonObject,
   });
+
+export const cookiesQuery = (sourceId: string) =>
+  queryOptions({
+    queryKey: ["sources", sourceId, "cookies"],
+    // A cached list may name an old shared jar, so the actions wait for a fresh one.
+    refetchOnMount: "always",
+    queryFn: async () => {
+      const response = await unwrap(api.GET("/v1/admin/sources/{sourceId}/cookies", { params: path(sourceId) }));
+      return { cookies: response.cookies ?? [], sharedCookieJar: response.sharedCookieJar ?? "" };
+    },
+  });
+
+// Profiles and assignments, to find the other sources on a shared jar. Same keys and shapes as the Integrations page's.
+export const profilesQuery = () =>
+  queryOptions({
+    queryKey: ["profiles"],
+    queryFn: async () => {
+      const response = await unwrap(api.GET("/v1/admin/profiles"));
+      return { profiles: response.profiles ?? [], defaultProfileId: response.defaultProfileId ?? "" };
+    },
+  });
+
+export const assignmentsQuery = () =>
+  queryOptions({
+    queryKey: ["assignments"],
+    queryFn: async () => {
+      const response = await unwrap(api.GET("/v1/admin/assignments"));
+      return { assignments: response.assignments ?? [], defaultProfileId: response.defaultProfileId ?? "" };
+    },
+  });

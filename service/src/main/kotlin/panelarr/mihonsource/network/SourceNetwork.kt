@@ -4,6 +4,7 @@ package panelarr.mihonsource.network
 
 import eu.kanade.tachiyomi.network.NetworkHelper
 import okhttp3.Authenticator
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -16,12 +17,15 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.AsyncTimeout
 import panelarr.mihonsource.compat.SourceCaller
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.InetSocketAddress
 import java.net.ProxySelector
 import java.net.SocketAddress
 import java.net.URI
+import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
@@ -133,10 +137,12 @@ class SourceNetwork(
      * also on OkHttp's own threads (async calls).
      */
     private inner class SourceCallerInterceptor : Interceptor {
-        override fun intercept(chain: Interceptor.Chain): Response {
-            val id = sourceId() ?: return chain.proceed(chain.request())
-            return SourceCaller.with(id) { chain.proceed(chain.request()) }
-        }
+        override fun intercept(chain: Interceptor.Chain): Response =
+            // Cookies this exchange stores after a clear are the cleared login's, and are refused.
+            CookieClears.during {
+                val id = sourceId()
+                if (id == null) chain.proceed(chain.request()) else SourceCaller.with(id) { chain.proceed(chain.request()) }
+            }
     }
 
     /** Turns unexpected exceptions into IOExceptions, so OkHttp's async calls report them. */
@@ -182,8 +188,23 @@ class SourceNetwork(
                         TimeUnit.MILLISECONDS,
                     ).withWriteTimeout(it.toMillis().toInt(), TimeUnit.MILLISECONDS)
         }
-        profile.callTimeout?.let { chain.call().timeout().timeout(it.toMillis(), TimeUnit.MILLISECONDS) }
+        profile.callTimeout?.let { restartCallTimeout(chain.call(), it) }
         return next.proceed(chain.request())
+    }
+
+    /**
+     * OkHttp starts a call's timer before any interceptor runs, and setting a new duration
+     * leaves a running timer as it is, so the timer is started again. It still covers the
+     * reading of the body.
+     */
+    private fun restartCallTimeout(
+        call: Call,
+        timeout: Duration,
+    ) {
+        val timer = call.timeout() as AsyncTimeout
+        if (timer.exit()) throw InterruptedIOException("timeout")
+        timer.timeout(timeout.toMillis(), TimeUnit.MILLISECONDS)
+        timer.enter()
     }
 
     private fun headers(chain: Interceptor.Chain): Response {
@@ -246,14 +267,9 @@ class SourceNetwork(
         val solver = solverFor(response, host, profile) ?: return response
         response.close()
 
-        val solution =
-            try {
-                networks.solvers.solve(solver, request.url.toString(), host, profile.proxy)
-            } catch (e: SolverException) {
-                throw ChallengeException("challenge on $host not solved: ${e.message}", e)
-            }
-        solution.userAgent?.let { solverAgents[host] = it }
-        jar().saveFromResponse(request.url, Challenges.toCookies(solution, request.url))
+        val url = request.url.toString()
+        val call = chain.call()
+        val solution = cleared(call, host) { networks.solvers.solve(solver, url, host, profile.proxy, it) }
 
         val retry =
             request
@@ -261,9 +277,74 @@ class SourceNetwork(
                 .apply { solution.userAgent?.let { header(USER_AGENT, it) } }
                 .build()
         val retried = chain.proceed(retry)
-        if (!Challenges.isChallenge(retried) || !solver.asResponseFallback || solution.html == null) return retried
+        try {
+            return answer(call, retried, retry, solver, solution, profile)
+        } catch (
+            @Suppress("TooGenericExceptionCaught") e: Throwable,
+        ) {
+            // An open response keeps its connection, and OkHttp then reports a call that ran out
+            // of time as cancelled.
+            retried.close()
+            throw e
+        }
+    }
+
+    /**
+     * What a request gets after its challenge was solved: [retried], or the solver's own copy of
+     * the page. Closes [retried] when it returns something else; the caller closes it on failure.
+     */
+    private fun answer(
+        call: Call,
+        retried: Response,
+        retry: Request,
+        solver: SolverSettings,
+        solution: Solution,
+        profile: EffectiveProfile,
+    ): Response {
+        val url = retry.url.toString()
+        val host = retry.url.host
+        // The solver only ever GETs, so its page must not pass for the answer to another method.
+        val wantsPage = solver.asResponseFallback && retry.method == "GET" && Challenges.isChallenge(retried)
+        if (!wantsPage) return retried
+        // A shared solve may have fetched another URL's page; this one then needs its own.
+        val own =
+            if (solution.requestedUrl == url) {
+                solution
+            } else {
+                cleared(call, host) { networks.solvers.solvePage(solver, url, host, profile.proxy, it) }
+            }
+        val html = own.html ?: return retried
         retried.close()
-        return fallbackResponse(retry, solution, solution.html)
+        return fallbackResponse(retry, own, html)
+    }
+
+    /** Runs [solve] for [call] and keeps the clearance it got. */
+    private fun cleared(
+        call: Call,
+        host: String,
+        solve: (SolveWaiter) -> Solution,
+    ): Solution {
+        val url = call.request().url
+        // Taken now for a late solve: by then the source and its jar may have been deleted.
+        val jarNow = jar()
+        val waiter = SolveWaiter(call::isCanceled) { keepClearance(it, url, jarNow) }
+        val solution =
+            try {
+                solve(waiter)
+            } catch (e: SolverException) {
+                throw ChallengeException("challenge on $host not solved: ${e.message}", e)
+            }
+        keepClearance(solution, url, jar())
+        return solution
+    }
+
+    private fun keepClearance(
+        solution: Solution,
+        url: HttpUrl,
+        jar: FileCookieJar,
+    ) {
+        solution.userAgent?.let { solverAgents[url.host] = it }
+        jar.saveFromResponse(url, Challenges.toCookies(solution, url))
     }
 
     /**
@@ -305,15 +386,27 @@ class SourceNetwork(
         retry: Request,
         solution: Solution,
         html: String,
-    ): Response =
-        Response
+    ): Response {
+        val text = BrowserViewer.rawText(html)
+        // Without its viewer page, an error body would look like a good answer, so it keeps the
+        // solver's status. Solvers often say 200 whatever the site answered.
+        val code = solution.status.takeIf { it in SUCCESS || (text != null && it in ERRORS) } ?: HTTP_OK
+        val type =
+            when {
+                text == null -> HTML
+                text.trimStart().let { it.startsWith('{') || it.startsWith('[') } -> JSON
+                else -> TEXT
+            }
+        return Response
             .Builder()
             .request(retry)
             .protocol(Protocol.HTTP_1_1)
-            .code(if (solution.status in SUCCESS) solution.status else HTTP_OK)
-            .message("OK (from solver)")
-            .body(html.toResponseBody(HTML))
+            .code(code)
+            .message("From solver")
+            .header("Content-Type", type.toString())
+            .body((text ?: html).toResponseBody(type))
             .build()
+    }
 
     private inner class ProfileProxySelector : ProxySelector() {
         override fun select(uri: URI?): List<java.net.Proxy> {
@@ -350,7 +443,10 @@ class SourceNetwork(
         const val PROXY_AUTHORIZATION = "Proxy-Authorization"
         const val HTTP_OK = 200
         val SUCCESS = 200..299
+        val ERRORS = 300..599
         val HTML = "text/html; charset=utf-8".toMediaType()
+        val JSON = "application/json; charset=utf-8".toMediaType()
+        val TEXT = "text/plain; charset=utf-8".toMediaType()
     }
 }
 

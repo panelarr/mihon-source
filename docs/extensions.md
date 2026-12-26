@@ -25,7 +25,7 @@ Installing the version that's already installed (and working) is a no-op, so ret
 
 ## Settings and data
 
-A source's settings come from its preference screen and are stored like on Android, per source, under `prefs/`. Its cookies are kept under `cookies/`. Uninstalling keeps both unless you ask to delete the data. Some extensions read settings once when they're created; reload the extension if a change doesn't take effect.
+A source's settings come from its preference screen and are stored like on Android, per source, under `prefs/`. Its cookies are kept under `cookies/`; admins can list, import and clear them over the [API](api.md#cookies). Uninstalling keeps both unless you ask to delete the data. Some extensions read settings once when they're created; reload the extension if a change doesn't take effect.
 
 ## Android behaviour
 
@@ -35,7 +35,7 @@ Extensions are written for Android, and some Android behaviour differs from the 
 
 ## WebView
 
-mihon-source has no browser engine of its own. Extensions that subclass `WebViewClient` are flagged when they load and report the `needs_webview` capability. Without the [optional browser service](configuration.md#the-browser-service-for-webview-sources) creating a WebView throws, so most of their calls fail, and checks report `NEEDS_WEBVIEW` with a hint. With it, every WebView an extension creates drives a page in the browser over CDP:
+mihon-source has no browser engine of its own. Extensions that subclass `WebViewClient` are flagged when they load. Without the [optional browser service](configuration.md#the-browser-service-for-webview-sources) their sources report the `needs_webview` capability, creating a WebView throws, so most of their calls fail, and checks report `NEEDS_WEBVIEW` with a hint. With it, the capability isn't reported and every WebView an extension creates drives a page in the browser over CDP:
 
 | Android | In the browser |
 |---|---|
@@ -47,7 +47,7 @@ mihon-source has no browser engine of its own. Extensions that subclass `WebView
 | `onPageStarted`, `onPageFinished` | The main frame's navigation and load events |
 | `shouldInterceptRequest`, `shouldOverrideUrlLoading` | Requests are paused (`Fetch.requestPaused`) and answered with `fulfillRequest`, `continueRequest` or, for an overridden navigation, `failRequest`. Only clients that override these pay for it |
 | `onReceivedError` | A main-frame load that failed or timed out, followed by `onPageFinished` for the failed URL. Chromium's own error page fires no callbacks, and `getUrl`/`getTitle` give the failed URL |
-| `CookieManager` | Before a load the manager's cookies for the URL go into the page; after it, the page's cookies come back into the manager |
+| `CookieManager` | The source's cookie jar, which the page's cookies are kept in step with (see **Cookies** below) |
 | `destroy` | The page closes; the source's browser context closes when idle |
 
 **Threading.** Extensions use a WebView as on Android: they create and call it on the main looper (`Handler(Looper.getMainLooper())` or `Dispatchers.Main`) and wait on their own thread for a callback. A source call runs on one of the service's I/O threads, never an RPC thread, so that wait blocks only the call. Every WebView method just queues a command and returns, whatever thread calls it, so the main looper never waits for the browser. Each WebView runs its commands in order on its own coroutine. Those coroutines, and the CDP traffic, run on threads of their own, never on the I/O threads that waiting source calls hold, so many blocked calls can't starve the callbacks they wait for. Page callbacks, URL-loading decisions and script results are posted to the main looper. `shouldInterceptRequest` and JavaScript interface methods run on a separate pool of background threads, as on Android. Anything extension code throws in a callback is logged and handled as Android would: a throwing `shouldInterceptRequest` lets the request through, and a broken response stream fails only that request. The WebView keeps working.

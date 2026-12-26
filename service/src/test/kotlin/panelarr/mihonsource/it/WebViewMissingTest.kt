@@ -20,7 +20,9 @@ import panelarr.mihonsource.fixtures.FakeSite
 import panelarr.mihonsource.fixtures.FixtureStore
 import panelarr.mihonsource.fixtures.TestExtensions
 import panelarr.mihonsource.fixtures.TestSigningKey
+import panelarr.mihonsource.mihon.SourceErrors
 import panelarr.mihonsource.mihon.SourceProber
+import panelarr.source.v1.SourceCapability
 import panelarr.source.v1.listSourcesRequest
 import panelarr.source.v1.popularRequest
 import panelarr.source.v1.searchRequest
@@ -53,6 +55,13 @@ class WebViewMissingTest {
         service.close()
         site.close()
         System.clearProperty("panelarr.testext.baseUrl")
+    }
+
+    @Test
+    fun `the source reports that it needs a browser`() {
+        service.install(TestExtensions.webview)
+        val source = runBlocking { service.sources.listSources(listSourcesRequest {}) }.sourcesList.single()
+        assertContains(source.capabilitiesList, SourceCapability.SOURCE_CAPABILITY_NEEDS_WEBVIEW)
     }
 
     @Test
@@ -99,7 +108,10 @@ class WebViewMissingTest {
                 .single { it.`is`(ErrorInfo::class.java) }
                 .unpack(ErrorInfo::class.java)
         assertEquals("UNSUPPORTED", info.reason)
+        assertFalse(SourceErrors.DETAIL in info.metadataMap)
         assertContains(error.status.description.orEmpty(), "MIHON_WEBVIEW_URL")
+        val metrics = String(service.get("/metrics").body())
+        assertContains(metrics, """mihon_webview_refusals_total{cause="no_browser"} 1.0""")
     }
 
     @Test

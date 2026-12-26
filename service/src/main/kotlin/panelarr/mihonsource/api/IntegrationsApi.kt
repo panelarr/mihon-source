@@ -6,18 +6,24 @@ import com.google.protobuf.Duration
 import panelarr.mihon.v1.AssignProfileRequest
 import panelarr.mihon.v1.AssignProfileResponse
 import panelarr.mihon.v1.Assignment
+import panelarr.mihon.v1.ClearSourceCookiesRequest
+import panelarr.mihon.v1.ClearSourceCookiesResponse
 import panelarr.mihon.v1.DeleteProfileRequest
 import panelarr.mihon.v1.DeleteProfileResponse
 import panelarr.mihon.v1.DeleteSolverRequest
 import panelarr.mihon.v1.DeleteSolverResponse
 import panelarr.mihon.v1.GetBrowserRequest
 import panelarr.mihon.v1.GetBrowserResponse
+import panelarr.mihon.v1.ImportSourceCookiesRequest
+import panelarr.mihon.v1.ImportSourceCookiesResponse
 import panelarr.mihon.v1.ListAssignmentsRequest
 import panelarr.mihon.v1.ListAssignmentsResponse
 import panelarr.mihon.v1.ListProfilesRequest
 import panelarr.mihon.v1.ListProfilesResponse
 import panelarr.mihon.v1.ListSolversRequest
 import panelarr.mihon.v1.ListSolversResponse
+import panelarr.mihon.v1.ListSourceCookiesRequest
+import panelarr.mihon.v1.ListSourceCookiesResponse
 import panelarr.mihon.v1.MihonIntegrationsServiceGrpcKt
 import panelarr.mihon.v1.NetworkProfile
 import panelarr.mihon.v1.ProfileOrigin
@@ -71,11 +77,19 @@ class IntegrationsApi(
     private val sourceIds: () -> List<Long>,
     /** The optional browser service for WebView sources, or null when none is configured. */
     private val browser: CdpBrowser? = null,
+    private val cookies: SourceCookiesApi,
 ) : MihonIntegrationsServiceGrpcKt.MihonIntegrationsServiceCoroutineImplBase() {
     override suspend fun getBrowser(request: GetBrowserRequest): GetBrowserResponse =
         rpc { getBrowserResponse { browser = browserStatus(this@IntegrationsApi.browser) } }
 
     override suspend fun testBrowser(request: TestBrowserRequest): TestBrowserResponse = rpc { runBrowserTest(browser) }
+
+    override suspend fun listSourceCookies(request: ListSourceCookiesRequest): ListSourceCookiesResponse = rpc { cookies.list(request) }
+
+    override suspend fun importSourceCookies(request: ImportSourceCookiesRequest): ImportSourceCookiesResponse =
+        rpc { cookies.import(request) }
+
+    override suspend fun clearSourceCookies(request: ClearSourceCookiesRequest): ClearSourceCookiesResponse = rpc { cookies.clear(request) }
 
     override suspend fun listSolvers(request: ListSolversRequest): ListSolversResponse =
         rpc {

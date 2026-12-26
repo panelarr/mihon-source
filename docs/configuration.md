@@ -38,11 +38,17 @@ Network settings are managed in the admin UI (Integrations) or with `MihonIntegr
 2. A **network profile** uses at most one solver, plus an optional proxy, user agent, headers, rate limit, concurrency limit, timeouts and cookie jar.
 3. A profile applies to the sources **assigned** to it, or, as the **default profile**, to every source without an assignment.
 
+A profile's connect, read and call timeouts replace those of the source's client, which default to 30 seconds to connect, 30 seconds per read and 2 minutes for a whole request; the read timeout applies to writes too. A profile's call timeout also replaces a longer one an extension sets, so a short value can break extensions that need more time. The call timeout covers the whole request, a challenge solve and the reading of the body included; a wait for the rate or concurrency limit counts towards it but isn't cut short. mihon-source also limits a whole source operation to 2 minutes.
+
 Each source uses, in order: a profile pushed by a host (`SetNetworkProfile`), its assigned profile, the default profile, or a direct connection with no solver.
 
 The common setup, a solver for every source, is one step: add the solver while no profiles exist and a profile `default` that uses it is created and made the default. Later, the Integrations page flags solvers that no profile uses, with a button to put one on the default profile.
 
 A request counts as an anti-bot challenge when the site answers 403 or 503 with `cf-mitigated: challenge`, with a Cloudflare `Server` header, or with a challenge page in the body. A challenge is sent to the source's solver. Requests made after that use the clearance cookies and the user agent the solver reported, unless the profile pins a fixed user agent. A challenge with no solver configured fails with the `CLOUDFLARE_CHALLENGE` error reason. Other 403 and 503 responses are logged with the host, status and `Server` header, which helps when a challenge isn't recognized.
+
+If the site still challenges a request after it was solved and the solver has **response fallback** on, the solver's own copy of the page is used instead. This is for `GET` requests only, the one method a solver sends: any other request gets the challenge response. A copy only answers the URL it was fetched for, so requests for several URLs of one host are solved one after another, each with its own solver call; when many wait on a slow solver, the later ones can run into the request timeout. A request that times out or is cancelled stops waiting at once, and a solve still in line that no request waits for any more is skipped, so retries aren't held up behind it.
+
+A solver returns what its browser shows, so a JSON or plain text answer comes wrapped in the browser's viewer page. The body is taken back out of it, with the status the solver reported; any other page is passed on as it is, with status 200. Solvers often report 200 even when the site answered with an error, so keeping the status helps only partly.
 
 ## The browser service for WebView sources
 

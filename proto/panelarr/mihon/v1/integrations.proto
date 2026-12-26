@@ -97,6 +97,28 @@ service MihonIntegrationsService {
       body: "*"
     };
   }
+
+  // ListSourceCookies lists the cookies in a source's jar, without their values.
+  rpc ListSourceCookies(ListSourceCookiesRequest) returns (ListSourceCookiesResponse) {
+    option (google.api.http) = {get: "/v1/admin/sources/{source_id}/cookies"};
+  }
+
+  // ImportSourceCookies adds cookies from a browser to a source's jar, replacing those
+  // with the same name, domain and path. Only cookies of the source's own sites are taken:
+  // its hosts and others under their registrable domain. The source's cached results are
+  // dropped. Values are never echoed, also not in errors.
+  rpc ImportSourceCookies(ImportSourceCookiesRequest) returns (ImportSourceCookiesResponse) {
+    option (google.api.http) = {
+      post: "/v1/admin/sources/{source_id}/cookies/import"
+      body: "*"
+    };
+  }
+
+  // ClearSourceCookies removes a source's cookies, all of them or one domain's. It can't
+  // be undone. Requests and WebViews already running can't bring them back.
+  rpc ClearSourceCookies(ClearSourceCookiesRequest) returns (ClearSourceCookiesResponse) {
+    option (google.api.http) = {delete: "/v1/admin/sources/{source_id}/cookies"};
+  }
 }
 
 message Solver {
@@ -295,4 +317,91 @@ message TestBrowserResponse {
   // The browser's product, when it answered.
   string product = 3;
   google.protobuf.Duration latency = 4;
+}
+
+// Cookie describes a stored cookie. It deliberately has no value.
+message Cookie {
+  string name = 1;
+  string domain = 2;
+  string path = 3;
+  // Unset for a session cookie.
+  google.protobuf.Timestamp expires_at = 4;
+  bool secure = 5;
+  bool http_only = 6;
+  // Sent to the domain itself only, not to its subdomains.
+  bool host_only = 7;
+  // "Strict", "Lax", "None" or empty when unset.
+  string same_site = 8;
+}
+
+message ListSourceCookiesRequest {
+  string source_id = 1;
+}
+
+message ListSourceCookiesResponse {
+  repeated Cookie cookies = 1;
+  // Name of the shared jar the source's profile uses; empty when the jar is its own.
+  string shared_cookie_jar = 2;
+}
+
+enum CookieFormat {
+  COOKIE_FORMAT_UNSPECIFIED = 0;
+  // A Netscape cookies.txt.
+  COOKIE_FORMAT_NETSCAPE = 1;
+  // A browser extension's JSON export: an array of cookies, or {"cookies": [...]}.
+  COOKIE_FORMAT_JSON = 2;
+  // A Cookie request header: name=value; name2=value2.
+  COOKIE_FORMAT_HEADER = 3;
+}
+
+message ImportSourceCookiesRequest {
+  string source_id = 1;
+  CookieFormat format = 2;
+  // At most 1 MiB and 3000 cookies.
+  string text = 3;
+  // For COOKIE_FORMAT_HEADER: the URL the header was sent to. Default: the source's home page.
+  string url = 4;
+}
+
+enum CookieSkipReason {
+  COOKIE_SKIP_REASON_UNSPECIFIED = 0;
+  // Not a cookie that could be read or sent.
+  COOKIE_SKIP_REASON_INVALID = 1;
+  COOKIE_SKIP_REASON_EXPIRED = 2;
+  // Its domain isn't one of the source's sites.
+  COOKIE_SKIP_REASON_OTHER_SITE = 3;
+}
+
+message SkippedCookie {
+  CookieSkipReason reason = 1;
+  // Line number in a cookies.txt, else the entry's number, from 1.
+  uint32 position = 2;
+  // Empty when the entry couldn't be read.
+  string name = 3;
+}
+
+message SkippedCookieCount {
+  CookieSkipReason reason = 1;
+  uint32 count = 2;
+}
+
+message ImportSourceCookiesResponse {
+  uint32 imported = 1;
+  // How many entries were skipped, by reason.
+  repeated SkippedCookieCount skipped_counts = 2;
+  // The first 100 skipped entries.
+  repeated SkippedCookie skipped = 3;
+  string shared_cookie_jar = 4;
+}
+
+message ClearSourceCookiesRequest {
+  string source_id = 1;
+  // Remove only this domain's cookies and its subdomains'. Empty removes everything.
+  string domain = 2;
+}
+
+message ClearSourceCookiesResponse {
+  uint32 removed = 1;
+  // When set, the jar is shared: the other sources using it lost these cookies too.
+  string shared_cookie_jar = 2;
 }

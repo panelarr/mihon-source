@@ -81,6 +81,12 @@ internal class BrowserCookie(
 internal class JarCookieSync(
     val jar: FileCookieJar,
 ) {
+    /**
+     * The jar's clears and imports the context starts from. After a later one, what this context
+     * holds for those domains never returns to the jar; views move on to a new context.
+     */
+    val generation: Long = jar.generation
+
     private val log = LoggerFactory.getLogger(JarCookieSync::class.java)
 
     /** Makes [page]'s context match the jar. [url] is the page about to load. */
@@ -155,7 +161,7 @@ internal class JarCookieSync(
                 .associateBy(::JarKey)
         val present = now.values.mapNotNull { it.jarKey }.toSet()
         val removed = state.synced.filterKeys { it !in present }
-        if (changed.isNotEmpty()) saving { jar.merge(changed.values.toList()) }
+        if (changed.isNotEmpty()) saving { jar.merge(changed.values.toList(), generation) }
         // The page removed it; a cookie the jar got since is another one, and stays.
         if (removed.isNotEmpty()) saving { jar.removeIf { removed[JarKey(it)] == it } }
         state.seen = now

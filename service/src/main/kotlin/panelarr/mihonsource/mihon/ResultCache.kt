@@ -43,6 +43,9 @@ class ResultCache(
     private var bytes = 0L
     private val inFlight = ConcurrentHashMap<String, Deferred<MessageLite>>()
 
+    /** How often each source was invalidated, so a call that was running then doesn't store its result. */
+    private val invalidations = ConcurrentHashMap<Long, Long>()
+
     @Suppress("UNCHECKED_CAST")
     suspend fun <T : MessageLite> get(
         sourceId: Long,
@@ -70,8 +73,9 @@ class ResultCache(
         val running = if (bypass) null else inFlight.putIfAbsent(key, mine)
         if (running != null) return running.await() as T
         try {
+            val seen = invalidations[sourceId]
             val value = load()
-            store(key, value, ttl)
+            store(sourceId, seen, key, value, ttl)
             mine.complete(value)
             return value
         } catch (
@@ -87,7 +91,10 @@ class ResultCache(
     /** Drops everything cached for [sourceId]. */
     @Synchronized
     fun invalidate(sourceId: Long) {
+        invalidations.merge(sourceId, 1, Long::plus)
         val prefix = "$sourceId:"
+        // Later calls mustn't join one that started before.
+        inFlight.keys.removeIf { it.startsWith(prefix) }
         val iterator = entries.entries.iterator()
         while (iterator.hasNext()) {
             val (key, entry) = iterator.next()
@@ -117,12 +124,14 @@ class ResultCache(
 
     @Synchronized
     private fun store(
+        sourceId: Long,
+        seen: Long?,
         key: String,
         value: MessageLite,
         ttl: Duration,
     ) {
         val size = value.serializedSize + key.length
-        if (size > maxBytes) return
+        if (size > maxBytes || invalidations[sourceId] != seen) return
         entries.remove(key)?.let { bytes -= it.size }
         entries[key] = Entry(value, size, now() + ttl.toNanos())
         bytes += size

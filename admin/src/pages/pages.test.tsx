@@ -92,6 +92,19 @@ describe("sources", () => {
     app.dispose();
   });
 
+  it("shows no browser notice for a source without the needs-webview capability", async () => {
+    // The service leaves the capability out once a browser is configured.
+    server.use(
+      http.get("*/v1/sources/3001", () =>
+        HttpResponse.json({ source: { id: "3001", name: "Fake Webview Source", lang: "all" } }),
+      ),
+    );
+    const app = renderApp("/sources/3001");
+    await screen.findByRole("heading", { name: "Fake Webview Source" });
+    expect(screen.queryByText(/needs a browser engine/)).not.toBeInTheDocument();
+    app.dispose();
+  });
+
   it("shows the API's error for a failing source", async () => {
     const app = renderApp("/sources/3001");
     expect(await screen.findByRole("alert")).toHaveTextContent("SOURCE_DOWN: the upstream answered HTTP 503");
