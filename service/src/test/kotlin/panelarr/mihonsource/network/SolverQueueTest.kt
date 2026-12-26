@@ -104,9 +104,25 @@ class SolverQueueTest {
     @AfterEach
     fun close() {
         held.values.forEach { it.countDown() }
+        settle()
         executor.shutdownNow()
         site.close()
         solver.close()
+    }
+
+    /**
+     * Returns once the solves queued before it have ended. A host's solves run one at a time, in
+     * queue order, and each one ends, saving the clearance of a solve nobody waited for, before
+     * the next starts. Until then that clearance may still be written into the cookie folder,
+     * which JUnit deletes after this. The callers still waiting are not covered: the tests have
+     * awaited theirs.
+     */
+    private fun settle() {
+        val settings = SolverSettings("s", "Solver", SolverSettings.Type.FLARESOLVERR, solver.url("/").toString())
+        executor
+            .submit<Solution> {
+                solvers.solvePage(settings, site.url("/settle").toString(), site.hostName, null, SolveWaiter({ false }, {}))
+            }.get(WAIT_SECONDS, TimeUnit.SECONDS)
     }
 
     private fun server(response: (RecordedRequest) -> MockResponse) =
