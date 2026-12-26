@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# An example deployment of mihon-source with an optional challenge solver, hardened as
-# described in docs/deployment.md. Copy it, adjust it, and start it with
+# An example deployment of mihon-source with an optional challenge solver and an optional
+# browser for WebView sources, hardened as described in docs/deployment.md. Copy it, adjust
+# it, and start it with
 #   docker compose -f compose.example.yaml up -d
+# The browser is off by default. To turn it on:
+#   MIHON_WEBVIEW_URL=http://webview:9222 docker compose -f compose.example.yaml --profile webview up -d
 
 services:
   mihon-source:
@@ -14,6 +17,8 @@ services:
       MIHON_ADMIN_TOKEN_FILE: /run/secrets/mihon_admin_token
       MIHON_LOG_FORMAT: json
       # MIHON_METRICS_PORT: "9902"   # unauthenticated /metrics, keep it on an internal network
+      MIHON_WEBVIEW_URL: ${MIHON_WEBVIEW_URL:-}   # empty: no browser
+    networks: [default, webview]
     secrets:
       - mihon_admin_token
     volumes:
@@ -36,6 +41,44 @@ services:
   flaresolverr:
     image: ghcr.io/flaresolverr/flaresolverr:latest
     restart: unless-stopped
+
+  # Optional, only with --profile webview: a headless Chromium for sources that need a
+  # WebView. Its DevTools port has no login, so never publish it. Pages run by extensions
+  # can reach whatever this container can reach on the network (see docs/deployment.md).
+  webview:
+    profiles: [webview]
+    image: chromedp/headless-shell:158.0.8127.18@sha256:830fa77e0602cb42e5cb2cbd9237ba27b649ad69d5fb82b54713aac8b7ab4f29
+    command: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
+    restart: unless-stopped
+    networks: [webview]   # not the default network
+    user: "10001:10001"
+    environment:
+      HOME: /tmp
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=256m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 512
+    shm_size: 256m
+    healthcheck:
+      # The image has no curl or wget.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9222 &&
+          printf 'GET /json/version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          timeout 3 head -n1 <&3 | grep -q ' 200 '
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+
+networks:
+  webview:   # mihon-source, the browser and any proxy that WebView sources use
 
 secrets:
   mihon_admin_token:

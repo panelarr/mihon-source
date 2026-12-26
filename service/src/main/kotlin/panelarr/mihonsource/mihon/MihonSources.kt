@@ -30,6 +30,7 @@ class MihonSources(
     private val extensions: ExtensionManager,
     private val metrics: Metrics? = null,
     private val callTimeout: Duration = Duration.ofMinutes(2),
+    private val webViewConfigured: Boolean = false,
 ) {
     /** Last health check per source, set once health checking is wired up. */
     @Volatile
@@ -171,7 +172,8 @@ class MihonSources(
             }
             if (source.resolvable) add(SourceCapability.SOURCE_CAPABILITY_RESOLVE_URL)
             if (source.configurable) add(SourceCapability.SOURCE_CAPABILITY_SETTINGS)
-            if (source.needsWebView) add(SourceCapability.SOURCE_CAPABILITY_NEEDS_WEBVIEW)
+            // A need the service can't meet: with a browser configured, the source is like any other.
+            if (source.needsWebView && !webViewConfigured) add(SourceCapability.SOURCE_CAPABILITY_NEEDS_WEBVIEW)
             if (rating(source.extension) == ContentRating.CONTENT_RATING_NSFW) add(SourceCapability.SOURCE_CAPABILITY_NSFW)
         }
 

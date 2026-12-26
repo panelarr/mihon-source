@@ -21,6 +21,7 @@ import panelarr.mihonsource.fixtures.FixtureStore
 import panelarr.mihonsource.fixtures.TestExtensions
 import panelarr.mihonsource.fixtures.TestSigningKey
 import panelarr.mihonsource.mihon.SourceProber
+import panelarr.source.v1.SourceCapability
 import panelarr.source.v1.listSourcesRequest
 import panelarr.source.v1.popularRequest
 import panelarr.source.v1.searchRequest
@@ -53,6 +54,13 @@ class WebViewMissingTest {
         service.close()
         site.close()
         System.clearProperty("panelarr.testext.baseUrl")
+    }
+
+    @Test
+    fun `the source reports that it needs a browser`() {
+        service.install(TestExtensions.webview)
+        val source = runBlocking { service.sources.listSources(listSourcesRequest {}) }.sourcesList.single()
+        assertContains(source.capabilitiesList, SourceCapability.SOURCE_CAPABILITY_NEEDS_WEBVIEW)
     }
 
     @Test

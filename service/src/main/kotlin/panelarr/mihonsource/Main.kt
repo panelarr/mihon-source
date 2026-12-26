@@ -181,7 +181,7 @@ class Application(
             failed = { extensions.list().count { !it.loaded } },
             sources = { extensions.sources().size },
         )
-        val sources = MihonSources(extensions, metrics)
+        val sources = MihonSources(extensions, metrics, webViewConfigured = webView != null)
         val prober = SourceProber(sources, webViewConfigured = webView != null)
         val health = SourceHealthService(dataDir.resolve("config/source-health.json"), metrics)
         val healthSchedules =

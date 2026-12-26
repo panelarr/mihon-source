@@ -6,9 +6,9 @@ import java.nio.file.Path
 import java.util.zip.ZipFile
 
 /**
- * Tells whether an extension drives a WebView, which this service doesn't have. An
- * extension that subclasses WebViewClient runs pages in a browser engine, so most of its
- * calls fail here. A plain reference to WebView isn't enough: many extensions only touch
+ * Tells whether an extension drives a WebView, which works only with the optional browser
+ * service. An extension that subclasses WebViewClient runs pages in a browser engine, so
+ * without the browser most of its calls fail. A plain reference to WebView isn't enough: many extensions only touch
  * it in optional helpers.
  */
 object WebViewUsage {

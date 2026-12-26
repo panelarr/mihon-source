@@ -41,6 +41,33 @@ Run it as its own container, separate from anything holding other data: an exten
 - **Solvers:** run FlareSolverr/Byparr without publishing their ports. Only mihon-source needs to reach them.
 - **Outbound access:** extensions need to reach their sites, so outbound HTTP(S) is required. Restricting it further (egress filtering, a proxy for everything) is possible with network profiles.
 
+## The browser for WebView sources
+
+Some sources need a WebView. They work only with a headless Chromium running beside mihon-source (see [configuration](configuration.md#the-browser-service-for-webview-sources)). It is optional and off by default. [`compose.example.yaml`](../compose.example.yaml) has it in the `webview` profile:
+
+```sh
+MIHON_WEBVIEW_URL=http://webview:9222 docker compose -f compose.example.yaml --profile webview up -d
+```
+
+Put `MIHON_WEBVIEW_URL` in an `.env` file to keep it across runs. To turn the browser off again, remove the variable, run `docker compose -f compose.example.yaml --profile webview rm -sf webview`, then `up -d` without the profile. To check it, use **Test** on the Integrations page of the admin UI.
+
+**What the browser can reach.** It runs pages and scripts that sites and extensions choose, and they have access to whatever its container can reach on the network: the internet, mihon-source and any proxy on its network, and probably the host and your local network too. A separate Docker network keeps it away from the other containers' networks, not from those. Restrict it with a firewall if that matters.
+
+| Setting | Why |
+|---|---|
+| Port 9222 never published, nor put behind a reverse proxy | DevTools has no login: whoever reaches it controls the browser and every source's cookies in it. Only mihon-source should reach it. |
+| Its own network, with mihon-source and the proxies WebView sources use | It needs outbound internet access, but no databases or other services. |
+| `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` | Without it a page can use WebRTC to send UDP past the source's proxy. |
+| Non-root `user` with `HOME=/tmp`, read-only root, tmpfs `/tmp` | The image runs as root by default. The entrypoint turns Chromium's sandbox off (`--no-sandbox`), so the container is the security boundary. |
+| `cap_drop: [ALL]`, `no-new-privileges` | The browser needs no Linux capabilities. |
+| `mem_limit` (1 GB), `pids_limit`, `shm_size` | It takes roughly 110 MB idle and can take several hundred with heavy pages open. |
+
+It stores nothing: cookies live in mihon-source.
+
+**Without compose**, run the same image with the settings above (the example file is the reference), then set `MIHON_WEBVIEW_URL=http://<browser host>:9222` on mihon-source and restart it. Check that port 9222 is closed to other containers and to your network.
+
+**With a VPN.** The browser connects to a source's proxy itself, so the proxy must be reachable from its network: give the gluetun service below `networks: [default, webview]`. When [everything goes through the VPN](#everything-through-the-vpn), a browser in its own container does **not** use the tunnel. Give it `network_mode: "service:gluetun"` too, instead of `networks:`, and set `MIHON_WEBVIEW_URL=http://127.0.0.1:9222`.
+
 ## VPNs
 
 mihon-source doesn't run VPN tunnels itself. A tunnel needs `NET_ADMIN` and a `tun` device, which conflicts with the hardening above. Instead, run a VPN container that exposes a proxy, and point network profiles at it. [gluetun](https://github.com/qdm12/gluetun) does this for many providers, with OpenVPN or WireGuard, and has a built-in HTTP proxy (port 8888).
@@ -85,7 +112,7 @@ services:
       - "8902:8902"   # mihon-source's port is published on gluetun now
   mihon-source:
     network_mode: "service:gluetun"
-    # no "ports:" here
+    # no "ports:" here, and no "networks:" (compose refuses both with network_mode)
 ```
 
 All of mihon-source's traffic then goes through the VPN, and gluetun's kill switch blocks traffic when the tunnel is down. It's all or nothing, though: every source and every solver call uses the VPN, per-source choices aren't possible, and mihon-source is reachable only through gluetun's published ports.
