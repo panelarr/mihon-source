@@ -245,8 +245,11 @@ class CookieImport(
         private const val VALUE_FIELD = 6
         private const val MILLIS = 1000
 
-        /** As seconds this is past the year 5000, as milliseconds in 1973: nothing that large is in seconds. */
-        private const val LEAST_MILLIS = 100_000_000_000.0
+        /**
+         * The first second of year 10000. A smaller expiry is in seconds, which covers every date a
+         * browser can store (the last is 9999-12-31 23:59:59 UTC); a larger one is in milliseconds.
+         */
+        private const val LEAST_MILLIS = 253_402_300_800.0
         private const val HTTP_ONLY = "#HttpOnly_"
         private val BYTE_ORDER_MARK = Char(0xFEFF).toString()
         private const val NAME_SEPARATORS = " ;,=\""

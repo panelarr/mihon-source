@@ -136,6 +136,39 @@ class CookieImportTest {
     }
 
     @Test
+    fun `an expiry in seconds up to the last second of year 9999 is kept, and milliseconds are still told apart`() {
+        val json =
+            parser.json(
+                """
+                [{"name": "far", "value": "s3cret-1", "domain": ".site.example", "expirationDate": $LAST_SECOND},
+                 {"name": "nowMillis", "value": "s3cret-2", "domain": ".site.example", "expirationDate": ${FUTURE * 1000}},
+                 {"name": "pastMillis", "value": "s3cret-3", "domain": ".site.example", "expirationDate": ${PAST * 1000}}]
+                """,
+            )
+        val cookies = json.cookies.associateBy { it.name }
+        assertEquals(setOf("far", "nowMillis"), cookies.keys)
+        assertEquals(LAST_SECOND * 1000, cookies.getValue("far").expiresAt)
+        assertEquals(FUTURE * 1000, cookies.getValue("nowMillis").expiresAt)
+        assertEquals(listOf(Skipped(SkipReason.EXPIRED, 3, "pastMillis")), json.skipped)
+        assertNoSecret(json)
+
+        val netscape =
+            parser.netscape(
+                listOf(
+                    row(".site.example", "TRUE", "/", "FALSE", LAST_SECOND, "far", "s3cret-4"),
+                    row(".site.example", "TRUE", "/", "FALSE", FUTURE * 1000, "nowMillis", "s3cret-5"),
+                    row(".site.example", "TRUE", "/", "FALSE", PAST * 1000, "pastMillis", "s3cret-6"),
+                ).joinToString("\n"),
+            )
+        val fromText = netscape.cookies.associateBy { it.name }
+        assertEquals(setOf("far", "nowMillis"), fromText.keys)
+        assertEquals(LAST_SECOND * 1000, fromText.getValue("far").expiresAt)
+        assertEquals(FUTURE * 1000, fromText.getValue("nowMillis").expiresAt)
+        assertEquals(listOf(Skipped(SkipReason.EXPIRED, 3, "pastMillis")), netscape.skipped)
+        assertNoSecret(netscape)
+    }
+
+    @Test
     fun `of cookies with the same name, domain and path the last one wins`() {
         val result = parser.header("a=1; a=2; b=3", "https://www.site.example/".toHttpUrl())
         assertEquals(listOf("a" to "2", "b" to "3"), result.cookies.map { it.name to it.value })
@@ -189,5 +222,6 @@ class CookieImportTest {
         const val NOW_SECONDS = 1_000_000_000L
         const val FUTURE = 2_000_000_000L
         const val PAST = 900_000_000L
+        const val LAST_SECOND = 253_402_300_799L
     }
 }
