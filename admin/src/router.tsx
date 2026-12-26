@@ -81,7 +81,7 @@ const sourcesRoute = createRoute({
   component: SourcesPage,
 });
 
-const tabs: readonly SourceTab[] = ["popular", "latest", "search", "settings"];
+const tabs: readonly SourceTab[] = ["popular", "latest", "search", "settings", "cookies"];
 
 const sourceRoute = createRoute({
   getParentRoute: () => appRoute,

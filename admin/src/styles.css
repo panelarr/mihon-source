@@ -558,16 +558,18 @@ p.success {
 .tabs {
   display: flex;
   gap: 0.25rem;
-  border-bottom: 1px solid var(--border);
+  /* A shadow rather than a border, so the tabs can cover the line without scrolling vertically. */
+  box-shadow: inset 0 -1px 0 var(--border);
   margin-bottom: 1rem;
+  overflow-x: auto;
 }
 
 .tab {
+  flex: none;
   padding: 0.5rem 0.9rem;
   text-decoration: none;
   color: var(--muted);
   border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
 }
 
 /* Only the selected tab is highlighted. Styled by aria-selected, not by the router's

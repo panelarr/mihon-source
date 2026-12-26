@@ -17,6 +17,7 @@ import type {
   Series,
   Solver,
   Source,
+  SourceCookie,
   Store,
 } from "../api/types";
 
@@ -520,3 +521,43 @@ export function mockJobRuns(): JobRun[] {
 }
 
 export { fakeHash };
+
+/** A stored cookie with its value. The API never returns the value. */
+export type MockCookie = SourceCookie & { value: string };
+
+/** The cookies in each jar, keyed by a shared jar's name or "source:<id>" for a source's own jar. */
+export function mockJars(): Map<string, MockCookie[]> {
+  return new Map([
+    [
+      "shared-example",
+      [
+        {
+          name: "clearance-example",
+          value: "made-up-clearance",
+          domain: ".example.com",
+          path: "/",
+          expiresAt: "2030-06-01T00:00:00Z",
+          secure: true,
+          httpOnly: true,
+          hostOnly: false,
+          sameSite: "Lax",
+        },
+        {
+          name: "session-example",
+          value: "made-up-session",
+          domain: "shop.example.com",
+          path: "/",
+          httpOnly: true,
+          hostOnly: true,
+        },
+      ],
+    ],
+    [
+      "source:1001",
+      [
+        { name: "theme-example", value: "made-up-theme", domain: "example.com", path: "/", hostOnly: true },
+        { name: "cart-example", value: "made-up-cart", domain: "shop.example.com", path: "/", hostOnly: true },
+      ],
+    ],
+  ]);
+}

@@ -28,12 +28,20 @@ export function Dialog({
     if (typeof dialog.showModal === "function") dialog.showModal();
     else dialog.setAttribute("open", "");
     const onCancel = (event: Event) => {
+      // A file input fires its own cancel, which bubbles: only the dialog's means Escape.
+      if (event.target !== dialog) return;
       event.preventDefault();
       close.current();
     };
+    // A browser may close the dialog on a repeated Escape without letting cancel stop it.
+    const onClosed = () => {
+      if (!dialog.open) close.current();
+    };
     dialog.addEventListener("cancel", onCancel);
+    dialog.addEventListener("close", onClosed);
     return () => {
       dialog.removeEventListener("cancel", onCancel);
+      dialog.removeEventListener("close", onClosed);
       if (typeof dialog.close === "function" && dialog.open) dialog.close();
     };
   }, []);
@@ -57,6 +65,7 @@ export function ConfirmDialog({
   children,
   confirmLabel,
   pending,
+  disabled = false,
   error,
   onConfirm,
   onClose,
@@ -65,6 +74,7 @@ export function ConfirmDialog({
   children?: ReactNode;
   confirmLabel: string;
   pending: boolean;
+  disabled?: boolean;
   error: unknown;
   onConfirm: () => void;
   onClose: () => void;
@@ -78,7 +88,7 @@ export function ConfirmDialog({
         </div>
       ) : null}
       <div className="actions">
-        <button type="button" className="danger" onClick={onConfirm} disabled={pending}>
+        <button type="button" className="danger" onClick={onConfirm} disabled={pending || disabled}>
           {pending ? "Working…" : confirmLabel}
         </button>
         <button type="button" onClick={onClose}>
