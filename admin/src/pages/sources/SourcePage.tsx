@@ -7,13 +7,14 @@ import type { Source, SourceHealth } from "../../api/types";
 import { TabList, tabProps } from "../../components/Tabs";
 import { Badge, ErrorBox, Loading, Mono, PageHeader } from "../../components/ui";
 import { enumLabel, languageLabel } from "../../lib/format";
+import { CookiesPanel } from "./CookiesPanel";
 import { sourceQuery } from "./queries";
 import { SearchPanel } from "./SearchPanel";
 import { BrowseList } from "./SeriesGrid";
 import { SettingsPanel } from "./SettingsPanel";
 import { CapabilityBadges, ContentRatingBadge, HealthBadge, hasCapability } from "./SourceBadges";
 
-export type SourceTab = "popular" | "latest" | "search" | "settings";
+export type SourceTab = "popular" | "latest" | "search" | "settings" | "cookies";
 
 const route = getRouteApi("/_app/sources/$sourceId");
 
@@ -23,6 +24,7 @@ function availableTabs(source: Source): { tab: SourceTab; label: string }[] {
     ...(hasCapability(source, "SOURCE_CAPABILITY_LATEST") ? [{ tab: "latest" as const, label: "Latest" }] : []),
     { tab: "search", label: "Search" },
     ...(hasCapability(source, "SOURCE_CAPABILITY_SETTINGS") ? [{ tab: "settings" as const, label: "Settings" }] : []),
+    { tab: "cookies", label: "Cookies" },
   ];
 }
 
@@ -162,6 +164,7 @@ export function SourcePage() {
         ) : null}
         {tab === "search" ? <SearchPanel sourceId={sourceId} /> : null}
         {tab === "settings" ? <SettingsPanel sourceId={sourceId} /> : null}
+        {tab === "cookies" ? <CookiesPanel sourceId={sourceId} /> : null}
       </section>
     </>
   );
