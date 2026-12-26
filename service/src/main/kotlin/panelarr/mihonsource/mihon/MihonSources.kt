@@ -6,6 +6,7 @@ import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.online.HttpSource
 import io.grpc.StatusException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -95,6 +96,10 @@ class MihonSources(
      * replace what their WebView reported, so this goes by what was noted during the call. It's
      * noted per source and may be another call's: a failure the site itself answered with is
      * never explained by it.
+     *
+     * A refusal also leaves alone what may well succeed next time or already has its answer. A
+     * wait the extension gave up on is most likely for the view it never got, but when the
+     * whole call runs out of time, a slow site can't be ruled out.
      */
     private fun webViewFailure(
         sourceId: Long,
@@ -104,7 +109,9 @@ class MihonSources(
         if (SourceErrors.siteAnswered(error)) return null
         webViewOutage(sourceId, started)?.let { return SourceErrors.webViewUnavailable(it) }
         // Extensions also try a WebView they can do without: then the network failing is still the reason.
-        if (SourceErrors.transportFailed(error)) return null
+        if (SourceErrors.transportFailed(error) || SourceErrors.alreadyDefinite(error)) return null
+        // The extension's own withTimeout throws the same type, but before the call's time is up.
+        if (error is TimeoutCancellationException && System.nanoTime() - started >= callTimeout.toNanos()) return null
         return webViewRefusal(sourceId, started)?.let(SourceErrors::unsupported)
     }
 

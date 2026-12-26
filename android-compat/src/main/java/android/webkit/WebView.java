@@ -39,11 +39,14 @@ public class WebView extends ViewGroup {
         engine = provider.create(this);
     }
 
-    /** Noted for the source's call, as what the extension makes of the exception is its own. */
+    /**
+     * Noted for the source's call, as what the extension makes of the exception is its own.
+     * Called on the constructing thread, whose stack still names the extension when the host
+     * doesn't know the source.
+     */
     private static void refused() {
-        Long sourceId = SourceCaller.current();
         WebViewRefusals refusals = AndroidHost.INSTANCE.getWebViewRefusals();
-        if (sourceId != null && refusals != null) refusals.refused(sourceId);
+        if (refusals != null) refusals.refused(SourceCaller.current());
     }
 
     public static ClassLoader getWebViewClassLoader() {

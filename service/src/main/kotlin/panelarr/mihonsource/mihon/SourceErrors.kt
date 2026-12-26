@@ -12,10 +12,14 @@ import io.grpc.StatusException
 import io.grpc.protobuf.StatusProto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import okhttp3.internal.http2.ConnectionShutdownException
+import okhttp3.internal.http2.StreamResetException
 import org.slf4j.LoggerFactory
 import panelarr.mihonsource.network.ChallengeException
+import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.net.ProtocolException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -139,11 +143,21 @@ object SourceErrors {
     /** Whether [error] is the site's own answer (an HTTP error or a challenge), which no browser outage explains. */
     fun siteAnswered(error: Throwable): Boolean = rootCause(error).let { it is HttpException || it is ChallengeException }
 
-    /** Whether [error] is the network failing on the way to the site. */
+    /** Whether [error] is the network failing on the way to the site, or dropping the connection. */
     fun transportFailed(error: Throwable): Boolean =
-        rootCause(error).let {
-            it is SocketException || it is UnknownHostException || it is InterruptedIOException || it is SSLException
+        when (rootCause(error)) {
+            is SocketException, is UnknownHostException, is InterruptedIOException, is SSLException -> true
+            is EOFException, is ProtocolException, is StreamResetException, is ConnectionShutdownException -> true
+            else -> false
         }
+
+    /**
+     * Whether [error] already says what's wrong with the request: a status of our own, or a
+     * rejected argument. Only a plain IllegalArgumentException counts, as its subclasses are
+     * mostly parse failures, of a page or of what a WebView didn't give.
+     */
+    fun alreadyDefinite(error: Throwable): Boolean =
+        error is StatusException || rootCause(error).javaClass == IllegalArgumentException::class.java
 
     fun notFound(message: String): StatusException = status(Code.NOT_FOUND, "NOT_FOUND", message)
 

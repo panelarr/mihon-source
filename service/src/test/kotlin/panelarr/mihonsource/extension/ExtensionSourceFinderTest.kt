@@ -7,6 +7,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
 import panelarr.mihonsource.compat.AndroidHost
 import panelarr.mihonsource.compat.SourceCaller
+import panelarr.mihonsource.compat.SourceFinder
 import panelarr.mihonsource.compat.WebCookieStores
 import panelarr.mihonsource.fixtures.TestExtensions
 import panelarr.mihonsource.network.FileCookieJar
@@ -74,6 +75,24 @@ class ExtensionSourceFinderTest {
     fun `an extension's only source is found from its code`() {
         assertEquals("source=7", onOwnThread(install(Hosted(7, "en"))))
         assertNull(AndroidHost.sourceFinder!!.find(), "code of no extension has no source")
+    }
+
+    /** What [ExtensionSourceFinder.candidates] answers when asked from inside [code]. */
+    private fun candidatesSeenBy(code: Callable<*>): List<Long>? {
+        val finder = AndroidHost.sourceFinder as ExtensionSourceFinder
+        var seen: List<Long>? = null
+        AndroidHost.sourceFinder = SourceFinder { finder.find().also { seen = finder.candidates() } }
+        onOwnThread(code)
+        AndroidHost.sourceFinder = finder
+        return seen
+    }
+
+    @Test
+    fun `every source of the calling code's extension is a candidate`() {
+        val probe = install(Hosted(7, "en"), Hosted(8, "fr"))
+        assertEquals(listOf(7L, 8L), candidatesSeenBy(probe))
+        val finder = AndroidHost.sourceFinder as ExtensionSourceFinder
+        assertEquals(emptyList(), finder.candidates(), "code of no extension has no candidates")
     }
 
     @Test

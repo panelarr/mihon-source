@@ -101,7 +101,7 @@ class Application(
 
     /** Why each source's WebViews were last refused, so its failed call can say so. */
     private val webViewRefusals = WebViewNotes()
-    private val refusedForNoBrowser = WebViewRefusals { webViewRefusals.record(it, WebView.MESSAGE_UNSUPPORTED) }
+    private val refusedForNoBrowser: WebViewRefusals
 
     /** Finds the source behind a WebView or `CookieManager` used on a thread of the extension's own. */
     private val sourceFinder: ExtensionSourceFinder?
@@ -142,13 +142,20 @@ class Application(
             }
         cookieStores = webView?.let { WebCookieStores { id -> JarCookieStore { networks.forSource(id).jar() } } }
         AndroidHost.webViewProvider = webViewProvider
-        AndroidHost.webViewRefusals = refusedForNoBrowser.takeIf { webViewProvider == null }
         // Only with a browser: without one, CookieManager stays the shared in-memory store it always was.
         AndroidHost.cookieStores = cookieStores
 
         extensions = ExtensionManager(dataDir.resolve("extensions"), MihonInstantiator(), transform = DateFormatRewriter::rewrite)
-        sourceFinder = webView?.let { ExtensionSourceFinder(extensions) }
+        val finder = ExtensionSourceFinder(extensions)
+        sourceFinder = finder.takeIf { webView != null }
         AndroidHost.sourceFinder = sourceFinder
+        // On a thread of the extension's own, any of its sources may be the one that asked.
+        refusedForNoBrowser =
+            WebViewRefusals { sourceId ->
+                val asking = sourceId?.let(::listOf) ?: finder.candidates()
+                asking.forEach { webViewRefusals.record(it, WebView.MESSAGE_UNSUPPORTED) }
+            }
+        AndroidHost.webViewRefusals = refusedForNoBrowser.takeIf { webViewProvider == null }
         val installer =
             ExtensionInstaller(extensions, Downloader(), config.maxExtensionBytes) { sourceIds ->
                 sourceIds.forEach { id ->

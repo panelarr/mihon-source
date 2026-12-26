@@ -23,6 +23,7 @@ import panelarr.mihonsource.fixtures.TestSigningKey
 import panelarr.mihonsource.mihon.SourceProber
 import panelarr.source.v1.listSourcesRequest
 import panelarr.source.v1.popularRequest
+import panelarr.source.v1.searchRequest
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
@@ -98,6 +99,26 @@ class WebViewMissingTest {
                 .single { it.`is`(ErrorInfo::class.java) }
                 .unpack(ErrorInfo::class.java)
         assertEquals("UNSUPPORTED", info.reason)
+        assertContains(error.status.description.orEmpty(), "MIHON_WEBVIEW_URL")
+    }
+
+    @Test
+    fun `a WebView built from a thread of the extension's own fails for good too`() {
+        service.install(TestExtensions.webview)
+        val id = runBlocking { service.sources.listSources(listSourcesRequest {}) }.sourcesList.single().id
+        val error =
+            assertFailsWith<StatusException> {
+                runBlocking {
+                    service.sources.search(
+                        searchRequest {
+                            sourceId = id
+                            page = 1
+                            query = "own thread"
+                        },
+                    )
+                }
+            }
+        assertEquals(Status.Code.UNIMPLEMENTED, error.status.code)
         assertContains(error.status.description.orEmpty(), "MIHON_WEBVIEW_URL")
     }
 
