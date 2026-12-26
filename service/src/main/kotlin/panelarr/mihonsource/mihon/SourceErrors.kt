@@ -12,6 +12,7 @@ import io.grpc.StatusException
 import io.grpc.protobuf.StatusProto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.serialization.SerializationException
 import okhttp3.internal.http2.ConnectionShutdownException
 import okhttp3.internal.http2.StreamResetException
 import org.slf4j.LoggerFactory
@@ -72,6 +73,14 @@ object SourceErrors {
 
             cause is UnknownHostException || cause is IOException -> {
                 status(Code.UNAVAILABLE, "SOURCE_DOWN", "couldn't reach the source: ${cause.message}")
+            }
+
+            // Parse failures are IllegalArgumentExceptions too, but it's the source's
+            // answer that couldn't be read, not the caller's request.
+            unreadable(error) != null -> {
+                // Never the message: it can quote the answer.
+                log.warn("Source {} sent an answer that couldn't be read ({})", sourceId, unreadable(error)?.javaClass?.name)
+                status(Code.UNAVAILABLE, "SOURCE_DOWN", "the source sent an answer that couldn't be read")
             }
 
             cause is IllegalArgumentException -> {
@@ -157,10 +166,12 @@ object SourceErrors {
     /**
      * Whether [error] already says what's wrong with the request: a status of our own, or a
      * rejected argument. Only a plain IllegalArgumentException counts, as its subclasses are
-     * mostly parse failures, of a page or of what a WebView didn't give.
+     * mostly parse failures, of a page or of what a WebView didn't give. Nor does an
+     * [unreadable] answer, for the same reason.
      */
     fun alreadyDefinite(error: Throwable): Boolean =
-        error is StatusException || rootCause(error).javaClass == IllegalArgumentException::class.java
+        error is StatusException ||
+            (rootCause(error).javaClass == IllegalArgumentException::class.java && unreadable(error) == null)
 
     fun notFound(message: String): StatusException = status(Code.NOT_FOUND, "NOT_FOUND", message)
 
@@ -211,6 +222,18 @@ object SourceErrors {
         return StatusProto.toStatusException(builder.build())
     }
 
+    /** The exception in [error]'s cause chain that says an answer couldn't be read, or null. */
+    private fun unreadable(error: Throwable): Throwable? =
+        generateSequence(error) { current -> current.cause?.takeIf { it !== current } }
+            .firstOrNull { it is SerializationException || isWrongJsonShape(it) }
+
+    // `jsonObject`, `jsonArray` and `jsonPrimitive` throw a plain IllegalArgumentException when
+    // the JSON is something else, as a bare word or an HTML page without spaces parses as. Only
+    // the frame that threw tells it from a rejected argument.
+    private fun isWrongJsonShape(error: Throwable): Boolean =
+        error.javaClass == IllegalArgumentException::class.java &&
+            error.stackTrace.firstOrNull()?.let { it.className == JSON_ACCESSORS && it.methodName == "error" } == true
+
     private fun rootCause(error: Throwable): Throwable {
         var current = error
         while (true) {
@@ -221,6 +244,7 @@ object SourceErrors {
         }
     }
 
+    private const val JSON_ACCESSORS = "kotlinx.serialization.json.JsonElementKt"
     private const val HTTP_UNAUTHORIZED = 401
     private const val HTTP_FORBIDDEN = 403
     private const val HTTP_NOT_FOUND = 404

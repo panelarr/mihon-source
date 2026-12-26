@@ -181,7 +181,7 @@ Failures use gRPC status codes. When the source (not the request) is the problem
 |---|---|---|---|
 | `CLOUDFLARE_CHALLENGE` | An anti-bot challenge blocked the request and no solver passed it | `UNAVAILABLE` | 503 |
 | `RATE_LIMITED` | The site rate-limited the request (with `RetryInfo`) | `RESOURCE_EXHAUSTED` | 429 |
-| `SOURCE_DOWN` | The site is unreachable, timed out (also HTTP 408 and 425) or failed (5xx) | `UNAVAILABLE` | 503 |
+| `SOURCE_DOWN` | The site is unreachable, timed out (also HTTP 408 and 425), failed (5xx) or sent an answer that couldn't be read, such as a web page where the extension expects JSON. If an unreadable answer keeps coming back, the site may have changed or the extension may be outdated; the service logs the source ID and the exception type | `UNAVAILABLE` | 503 |
 | `NOT_FOUND` | The source, series, chapter or page doesn't exist | `NOT_FOUND` | 404 |
 | `LOGIN_REQUIRED` | The site wants a login | `UNAUTHENTICATED` / `PERMISSION_DENIED` | 401 / 403 |
 | `UNSUPPORTED` | This call can't work as things are: the source doesn't support it, the site turned it down with another HTTP status (405, for example), or it needs a WebView the service can't provide. Don't retry | `UNIMPLEMENTED` | 501 |
