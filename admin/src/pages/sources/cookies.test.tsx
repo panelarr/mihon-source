@@ -246,9 +246,139 @@ describe("source cookies", () => {
     const app = renderApp("/sources/1001?tab=cookies");
     const note = await screen.findByText(/connected server/);
     expect(note).toHaveTextContent(
-      "This source gets its network settings from a connected server, so this page can't tell whether it shares the jar: Example Source (fr).",
+      "One other source gets its network settings from a connected server, so this page can't tell whether it shares the jar: Example Source (fr).",
     );
     expect(note).not.toHaveTextContent("No other installed source");
+    app.dispose();
+  });
+
+  it.each([
+    [
+      1,
+      "One other source gets its network settings from a connected server, so this page can't tell whether it shares the jar: ",
+    ],
+    [
+      2,
+      "2 other sources get their network settings from a connected server, so this page can't tell whether they share the jar: ",
+    ],
+  ])("words %i uncheckable source(s) as other sources", async (count, sentence) => {
+    const db = createDb();
+    if (count === 2) db.pushed.set("2001", "made-up-profile");
+    db.assignments.set("1001", "via-proxy");
+    server.resetHandlers(...createHandlers(db));
+    const app = renderApp("/sources/1001?tab=cookies");
+    expect(await screen.findByText(/connected server/)).toHaveTextContent(sentence);
+    app.dispose();
+  });
+
+  it("waits again while a failed list is retried, before letting an import through", async () => {
+    server.use(http.get(LIST, () => grpcError("UNAVAILABLE", "the list failed")));
+    const app = renderApp("/sources/1001?tab=cookies");
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    const list = hold("get", LIST);
+    await userEvent.click(retry);
+    await userEvent.click(screen.getByRole("button", { name: "Import cookies" }));
+    const dialog = await screen.findByRole("dialog");
+    await paste(within(dialog).getByRole("textbox", { name: "Cookies" }), NETSCAPE);
+    expect(within(dialog).getByText(/Checking whether this source's cookie jar is shared/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Import" })).toBeDisabled();
+
+    list.release();
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Import" })).toBeEnabled());
+    app.dispose();
+  });
+
+  it("fetches the list again on return to the tab, and Clear waits for it", async () => {
+    const app = renderApp("/sources/1001?tab=cookies");
+    await screen.findByText("cart-example");
+    await userEvent.click(screen.getByRole("tab", { name: "Popular" }));
+    const list = hold("get", LIST);
+    await userEvent.click(screen.getByRole("tab", { name: "Cookies" }));
+    await waitFor(() => expect(list.requests).toHaveLength(1));
+    await userEvent.click(screen.getByRole("button", { name: "Clear cookies" }));
+    const dialog = await screen.findByRole("dialog");
+    const confirm = within(dialog).getByRole("button", { name: "Clear all cookies" });
+    expect(confirm).toBeDisabled();
+
+    list.release();
+    await waitFor(() => expect(confirm).toBeEnabled());
+    app.dispose();
+  });
+
+  it("stays open when the file input's own cancel event bubbles up, and still closes on Escape", async () => {
+    const app = renderApp("/sources/1001?tab=cookies");
+    const { dialog, field } = await openImport();
+    await paste(field, NETSCAPE);
+    fireEvent(within(dialog).getByLabelText(/from a file/), new Event("cancel", { bubbles: true }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(field).toHaveValue(NETSCAPE);
+
+    // What Escape does: the dialog itself gets the cancel event.
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    await noDialog();
+    app.dispose();
+  });
+
+  /** A file whose text arrives only when `finish` is called. */
+  function slowFile(content: string) {
+    let finish = () => {};
+    const file = new File([content], "cookies.txt", { type: "text/plain" });
+    const read = new Promise<string>((resolve) => {
+      finish = () => resolve(content);
+    });
+    file.text = () => read;
+    return { file, finish: () => act(async () => finish()) };
+  }
+
+  it("keeps the latest chosen file, and doesn't import while one is read", async () => {
+    const sent = hold("post", IMPORT);
+    const app = renderApp("/sources/1001?tab=cookies");
+    const { dialog, field } = await openImport();
+    const input = within(dialog).getByLabelText<HTMLInputElement>(/from a file/);
+    await paste(field, "made-up earlier text");
+    const first = slowFile("made-up first file");
+    const second = slowFile("made-up second file");
+
+    await userEvent.upload(input, first.file);
+    const submit = within(dialog).getByRole("button", { name: "Import" });
+    expect(submit).toBeDisabled();
+    fireEvent.submit(dialog.querySelector("form") as HTMLFormElement);
+    await userEvent.upload(input, second.file);
+    await second.finish();
+    await first.finish();
+
+    expect(field).toHaveValue("made-up second file");
+    expect(submit).toBeEnabled();
+    expect(sent.requests).toHaveLength(0);
+    app.dispose();
+  });
+
+  it("resets the file input after each choice, so the same file can be picked again", async () => {
+    const app = renderApp("/sources/1001?tab=cookies");
+    const { dialog, field } = await openImport();
+    const input = within(dialog).getByLabelText<HTMLInputElement>(/from a file/);
+    await userEvent.upload(input, new File([NETSCAPE], "cookies.txt", { type: "text/plain" }));
+    await waitFor(() => expect(field).toHaveValue(NETSCAPE));
+    expect(input.value).toBe("");
+    app.dispose();
+  });
+
+  it.each([
+    ["is empty", "", "That file is empty."],
+    ["can't be read", null, "That file couldn't be read."],
+    ["is too large", "x".repeat(1024 * 1024 + 1), "larger than 1 MiB"],
+  ])("empties the field and says why when the next file %s", async (_, content, message) => {
+    const app = renderApp("/sources/1001?tab=cookies");
+    const { dialog, field } = await openImport();
+    const input = within(dialog).getByLabelText<HTMLInputElement>(/from a file/);
+    await userEvent.upload(input, new File([NETSCAPE], "cookies.txt", { type: "text/plain" }));
+    await waitFor(() => expect(field).toHaveValue(NETSCAPE));
+    const file = new File([content ?? "x"], "cookies.txt", { type: "text/plain" });
+    if (content === null) file.text = () => Promise.reject(new Error("made-up read failure"));
+    await userEvent.upload(input, file);
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(message);
+    expect(field).toHaveValue("");
     app.dispose();
   });
 
@@ -441,18 +571,16 @@ describe("source cookies", () => {
     app.dispose();
   });
 
-  it("reads a chosen file into the field, and resets the file input once the field is emptied", async () => {
+  it("reads a chosen file into the field, and empties it after the import", async () => {
     const app = renderApp("/sources/1001?tab=cookies");
     const { dialog, field } = await openImport();
     const input = within(dialog).getByLabelText<HTMLInputElement>(/from a file/);
     await userEvent.upload(input, new File([NETSCAPE], "cookies.txt", { type: "text/plain" }));
     await waitFor(() => expect(field).toHaveValue(NETSCAPE));
-    expect(input.value).not.toBe("");
 
     await click(dialog, "Import");
     await within(dialog).findByText(/Imported 2 cookies/);
     expect(field).toHaveValue("");
-    expect(input.value).toBe("");
     app.dispose();
   });
 

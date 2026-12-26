@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ChangeEvent, type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { type ChangeEvent, type FormEvent, useId, useRef, useState } from "react";
 import { api, unwrap } from "../../api/client";
 import { errorMessage } from "../../api/errors";
 import type { ImportSourceCookiesResponse, SourceCookie } from "../../api/types";
@@ -54,7 +54,9 @@ function sharedSentence({ check, error }: SharedState): string {
   else if (!check.unchecked.length) sentences.push("No other installed source uses this jar.");
   if (check.unchecked.length) {
     const [these, shares] =
-      check.unchecked.length === 1 ? ["This source gets its", "it shares"] : ["These sources get their", "they share"];
+      check.unchecked.length === 1
+        ? ["One other source gets its", "it shares"]
+        : [`${check.unchecked.length} other sources get their`, "they share"];
     sentences.push(
       `${these} network settings from a connected server, so this page can't tell whether ${shares} the jar: ${listNames(check.unchecked)}.`,
     );
@@ -95,7 +97,8 @@ export function CookiesPanel({ sourceId }: { sourceId: string }) {
   const queryClient = useQueryClient();
   const list = useQuery(cookiesQuery(sourceId));
   const cookies = list.data?.cookies ?? [];
-  const lookup = list.isError ? "failed" : list.isFetchedAfterMount ? "done" : "loading";
+  // A retry after a failure is loading again, though the query has been fetched after mount.
+  const lookup = list.isError ? "failed" : list.isSuccess && list.isFetchedAfterMount ? "done" : "loading";
   const shared = useSharedJar(sourceId, list.data?.sharedCookieJar ?? "", lookup);
   const [dialog, setDialog] = useState<"import" | "clear" | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -240,7 +243,9 @@ function ImportDialog({
   const urlId = useId();
   const hintId = useId();
   const fileId = useId();
-  const fileRef = useRef<HTMLInputElement>(null);
+  // Only the latest chosen file is taken.
+  const latestRead = useRef(0);
+  const [reading, setReading] = useState(false);
   const closed = useRef(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [format, setFormat] = useState<CookieFormat>("COOKIE_FORMAT_NETSCAPE");
@@ -252,28 +257,37 @@ function ImportDialog({
   const isHeader = format === "COOKIE_FORMAT_HEADER";
   const preview = isHeader && text.trim() ? headerNames(text) : null;
 
-  // The chosen file's name goes with its text.
-  useEffect(() => {
-    if (!text && fileRef.current) fileRef.current.value = "";
-  }, [text]);
-
   const readFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const input = event.target;
     const file = input.files?.[0];
     if (!file) return;
+    // A browser reports no change when the file an input holds is picked again.
+    input.value = "";
+    const read = ++latestRead.current;
     setFileError(null);
     setError(null);
     setResult(null);
+    const fail = (message: string) => {
+      setText("");
+      setFileError(message);
+      setReading(false);
+    };
     if (file.size > maxImportBytes) {
-      input.value = "";
-      setFileError("That file is larger than 1 MiB, so it wasn't read. Export the cookies of this source's site only.");
+      fail("That file is larger than 1 MiB, so it wasn't read. Export the cookies of this source's site only.");
       return;
     }
+    setReading(true);
     try {
-      setText(await file.text());
+      const content = await file.text();
+      if (read !== latestRead.current) return;
+      if (!content.trim()) {
+        fail("That file is empty.");
+        return;
+      }
+      setText(content);
+      setReading(false);
     } catch {
-      input.value = "";
-      setFileError("That file couldn't be read.");
+      if (read === latestRead.current) fail("That file couldn't be read.");
     }
   };
 
@@ -286,7 +300,7 @@ function ImportDialog({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (pending || !text.trim() || shared.lookup === "loading") return;
+    if (pending || reading || !text.trim() || shared.lookup === "loading") return;
     setPending(true);
     setError(null);
     setResult(null);
@@ -375,7 +389,7 @@ function ImportDialog({
           <label className="field-label" htmlFor={fileId}>
             Or read them from a file (up to 1 MiB)
           </label>
-          <input id={fileId} ref={fileRef} type="file" disabled={pending} onChange={readFile} />
+          <input id={fileId} type="file" disabled={pending} onChange={readFile} />
           {fileError ? (
             <span className="error-box" role="alert">
               {fileError}
@@ -398,7 +412,11 @@ function ImportDialog({
         <ErrorBox error={error} />
         {result ? <ImportResult result={result} /> : null}
         <div className="actions">
-          <button type="submit" className="primary" disabled={pending || !text.trim() || shared.lookup === "loading"}>
+          <button
+            type="submit"
+            className="primary"
+            disabled={pending || reading || !text.trim() || shared.lookup === "loading"}
+          >
             {pending ? "Importing…" : "Import"}
           </button>
           <button type="button" onClick={close}>

@@ -28,6 +28,8 @@ export function Dialog({
     if (typeof dialog.showModal === "function") dialog.showModal();
     else dialog.setAttribute("open", "");
     const onCancel = (event: Event) => {
+      // A file input fires its own cancel, which bubbles: only the dialog's means Escape.
+      if (event.target !== dialog) return;
       event.preventDefault();
       close.current();
     };
