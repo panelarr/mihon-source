@@ -44,7 +44,9 @@ The common setup, a solver for every source, is one step: add the solver while n
 
 A request counts as an anti-bot challenge when the site answers 403 or 503 with `cf-mitigated: challenge`, with a Cloudflare `Server` header, or with a challenge page in the body. A challenge is sent to the source's solver. Requests made after that use the clearance cookies and the user agent the solver reported, unless the profile pins a fixed user agent. A challenge with no solver configured fails with the `CLOUDFLARE_CHALLENGE` error reason. Other 403 and 503 responses are logged with the host, status and `Server` header, which helps when a challenge isn't recognized.
 
-If the site still challenges a request after it was solved and the solver has **response fallback** on, the solver's own copy of the page is used instead. A solver returns what its browser shows, so a JSON or plain text answer comes wrapped in the browser's viewer page. For `GET` requests the body is taken back out of it; any other page is passed on as it is.
+If the site still challenges a request after it was solved and the solver has **response fallback** on, the solver's own copy of the page is used instead. This is for `GET` requests only, the one method a solver sends: any other request gets the challenge response. A copy only answers the URL it was fetched for, so requests for several URLs of one host are solved one after another, each with its own solver call; when many wait on a slow solver, the later ones can run into the request timeout.
+
+A solver returns what its browser shows, so a JSON or plain text answer comes wrapped in the browser's viewer page. The body is taken back out of it, with the status the solver reported; any other page is passed on as it is, with status 200. Solvers often report 200 even when the site answered with an error, so keeping the status helps only partly.
 
 ## The browser service for WebView sources
 

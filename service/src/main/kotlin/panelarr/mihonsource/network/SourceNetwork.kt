@@ -246,14 +246,8 @@ class SourceNetwork(
         val solver = solverFor(response, host, profile) ?: return response
         response.close()
 
-        val solution =
-            try {
-                networks.solvers.solve(solver, request.url.toString(), host, profile.proxy)
-            } catch (e: SolverException) {
-                throw ChallengeException("challenge on $host not solved: ${e.message}", e)
-            }
-        solution.userAgent?.let { solverAgents[host] = it }
-        jar().saveFromResponse(request.url, Challenges.toCookies(solution, request.url))
+        val url = request.url.toString()
+        val solution = cleared(request, host) { networks.solvers.solve(solver, url, host, profile.proxy) }
 
         val retry =
             request
@@ -261,9 +255,41 @@ class SourceNetwork(
                 .apply { solution.userAgent?.let { header(USER_AGENT, it) } }
                 .build()
         val retried = chain.proceed(retry)
-        if (!Challenges.isChallenge(retried) || !solver.asResponseFallback || solution.html == null) return retried
+        // The solver only ever GETs, so its page must not pass for the answer to another method.
+        val wantsPage = solver.asResponseFallback && retry.method == "GET" && Challenges.isChallenge(retried)
+        if (!wantsPage) return retried
+        // A shared solve may have fetched another URL's page; this one then needs its own.
+        val own =
+            if (solution.requestedUrl == url) {
+                solution
+            } else {
+                try {
+                    cleared(request, host) { networks.solvers.solvePage(solver, url, host, profile.proxy) }
+                } catch (e: ChallengeException) {
+                    retried.close()
+                    throw e
+                }
+            }
+        val html = own.html ?: return retried
         retried.close()
-        return fallbackResponse(retry, solution, solution.html)
+        return fallbackResponse(retry, own, html)
+    }
+
+    /** Runs [solve] for [request] and keeps the clearance it got. */
+    private fun cleared(
+        request: Request,
+        host: String,
+        solve: () -> Solution,
+    ): Solution {
+        val solution =
+            try {
+                solve()
+            } catch (e: SolverException) {
+                throw ChallengeException("challenge on $host not solved: ${e.message}", e)
+            }
+        solution.userAgent?.let { solverAgents[host] = it }
+        jar().saveFromResponse(request.url, Challenges.toCookies(solution, request.url))
+        return solution
     }
 
     /**
@@ -306,8 +332,10 @@ class SourceNetwork(
         solution: Solution,
         html: String,
     ): Response {
-        // The solver only ever GETs, so its JSON must not pass for the answer to another method.
-        val text = if (retry.method == "GET") BrowserViewer.rawText(html) else null
+        val text = BrowserViewer.rawText(html)
+        // Without its viewer page, an error body would look like a good answer, so it keeps the
+        // solver's status. Solvers often say 200 whatever the site answered.
+        val code = solution.status.takeIf { it in SUCCESS || (text != null && it in ERRORS) } ?: HTTP_OK
         val type =
             when {
                 text == null -> HTML
@@ -318,8 +346,8 @@ class SourceNetwork(
             .Builder()
             .request(retry)
             .protocol(Protocol.HTTP_1_1)
-            .code(if (solution.status in SUCCESS) solution.status else HTTP_OK)
-            .message("OK (from solver)")
+            .code(code)
+            .message("From solver")
             .header("Content-Type", type.toString())
             .body((text ?: html).toResponseBody(type))
             .build()
@@ -360,6 +388,7 @@ class SourceNetwork(
         const val PROXY_AUTHORIZATION = "Proxy-Authorization"
         const val HTTP_OK = 200
         val SUCCESS = 200..299
+        val ERRORS = 300..599
         val HTML = "text/html; charset=utf-8".toMediaType()
         val JSON = "application/json; charset=utf-8".toMediaType()
         val TEXT = "text/plain; charset=utf-8".toMediaType()
