@@ -51,7 +51,7 @@ MIHON_WEBVIEW_URL=http://webview:9222 docker compose -f compose.example.yaml --p
 
 Put `MIHON_WEBVIEW_URL` in an `.env` file to keep it across runs. To turn the browser off again, remove the variable, run `docker compose -f compose.example.yaml --profile webview rm -sf webview`, then `up -d` without the profile. To check it, use **Test** on the Integrations page of the admin UI.
 
-**What the browser can reach.** It runs pages and scripts that sites and extensions choose, and they have access to whatever its container can reach on the network: the internet, mihon-source and any proxy on its network, and probably the host and your local network too. A separate Docker network keeps it away from the other containers' networks, not from those. Restrict it with a firewall if that matters.
+**What the browser can reach.** It runs pages and scripts that sites and extensions choose, and they have access to whatever its container can reach on the network: the internet, mihon-source and any proxy on its network, and probably the host and your local network too. A separate Docker network keeps it away from the containers on other networks only as long as nothing on its network forwards for it: a proxy that is also on another network does (see [With a VPN](#with-a-vpn)). Restrict it with a firewall if that matters.
 
 | Setting | Why |
 |---|---|
@@ -66,7 +66,42 @@ It stores nothing: cookies live in mihon-source.
 
 **Without compose**, run the same image with the settings above (the example file is the reference), then set `MIHON_WEBVIEW_URL=http://<browser host>:9222` on mihon-source and restart it. Check that port 9222 is closed to other containers and to your network.
 
-**With a VPN.** The browser connects to a source's proxy itself, so the proxy must be reachable from its network: give the gluetun service below `networks: [default, webview]`. When [everything goes through the VPN](#everything-through-the-vpn), a browser in its own container does **not** use the tunnel. Give it `network_mode: "service:gluetun"` too, instead of `networks:`, and set `MIHON_WEBVIEW_URL=http://127.0.0.1:9222`.
+### With a VPN
+
+Use gluetun as a proxy ([some sources through a VPN](#some-sources-through-a-vpn-recommended); make the profile the default to cover every source). The browser connects to a source's proxy itself, so gluetun must be on both networks: give the service below `networks: [default, webview]`. The browser keeps a direct route of its own, so this is not a kill switch for it.
+
+**This undoes the separation between the two networks.** gluetun's HTTP proxy connects to whatever gluetun can reach, so a page of a source that uses it can reach the containers on `default`, including the solver, which has no login, and gluetun's own control server (port 8000), which without the first file below lets anyone stop the VPN. Add both protections:
+
+`auth-config.toml`, which closes every route of the control server:
+
+```toml
+[[roles]]
+name = "closed"
+auth = "none"
+routes = []
+```
+
+`post-rules.txt`, which stops gluetun, and so its proxy, from opening connections to private IPv4 addresses outside the tunnel:
+
+```
+iptables -I OUTPUT -o eth+ -d 10.0.0.0/8 -m conntrack --ctstate NEW -j REJECT
+iptables -I OUTPUT -o eth+ -d 172.16.0.0/12 -m conntrack --ctstate NEW -j REJECT
+iptables -I OUTPUT -o eth+ -d 192.168.0.0/16 -m conntrack --ctstate NEW -j REJECT
+```
+
+```yaml
+services:
+  gluetun:
+    # ... as below, plus:
+    networks: [default, webview]
+    volumes:
+      - ./auth-config.toml:/gluetun/auth/config.toml:ro
+      - ./post-rules.txt:/iptables/post-rules.txt:ro
+```
+
+The rules don't cover IPv6 or Docker networks outside those three ranges, and a VPN server with a private address stops working with them. If you already have gluetun files at those two paths, merge them. These two files were tried with `qmcgaw/gluetun:v3` in a similar stack, **not with this example**.
+
+**Don't combine the browser with [everything through the VPN](#everything-through-the-vpn)** unless no other container is on any of gluetun's networks (the example's solver is on one). The browser then has to share gluetun's network (`network_mode: "service:gluetun"` instead of `networks:`, and `MIHON_WEBVIEW_URL=http://127.0.0.1:9222`), where port 9222 is open to every container on those networks; if there are any, you must block it there yourself. The rules above don't: they cover outgoing connections only. Pages also share loopback with gluetun's control server (so keep `auth-config.toml`) and with mihon-source's metrics port, if you set one. This setup is **untested**.
 
 ## VPNs
 
@@ -77,7 +112,7 @@ mihon-source doesn't run VPN tunnels itself. A tunnel needs `NET_ADMIN` and a `t
 ```yaml
 services:
   gluetun:
-    image: qmcgaw/gluetun:latest
+    image: qmcgaw/gluetun:v3
     cap_add: [NET_ADMIN]
     devices: [/dev/net/tun]
     environment:
@@ -102,7 +137,7 @@ Sources without the profile keep their direct connection, and you can have sever
 
 ### Everything through the VPN
 
-Alternatively, attach mihon-source to gluetun's network namespace:
+Alternatively, attach mihon-source to gluetun's network namespace (if you run the browser for WebView sources, read [With a VPN](#with-a-vpn) first):
 
 ```yaml
 services:

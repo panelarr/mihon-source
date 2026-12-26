@@ -129,7 +129,8 @@ class MihonSources(
             compatIds += Mapping.compatIds(source.id)
             val enabled = checksEnabled(source.id)
             if (!enabled) health = sourceHealth { checksDisabled = true }
-            healthOf(source.id)?.let { last ->
+            // A stored "needs a browser" result is out of date once one is configured.
+            healthOf(source.id)?.takeUnless { webViewConfigured && it.reason == SourceProber.NEEDS_WEBVIEW }?.let { last ->
                 health =
                     sourceHealth {
                         checksDisabled = !enabled

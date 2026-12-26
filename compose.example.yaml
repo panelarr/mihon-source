@@ -78,7 +78,9 @@ services:
       start_period: 10s
 
 networks:
-  webview:   # mihon-source, the browser and any proxy that WebView sources use
+  # mihon-source, the browser and any proxy that WebView sources use. A proxy that is also on
+  # another network lets pages reach it: for gluetun, read "With a VPN" in docs/deployment.md.
+  webview:
 
 secrets:
   mihon_admin_token:

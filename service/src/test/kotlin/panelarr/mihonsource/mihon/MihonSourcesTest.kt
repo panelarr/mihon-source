@@ -114,6 +114,30 @@ class MihonSourcesTest {
     }
 
     @Test
+    fun `a stored NEEDS_WEBVIEW result is left out once a browser is configured`() {
+        fun health(
+            webViewConfigured: Boolean,
+            reason: String,
+        ): String? {
+            val (sources, source) = sources(webViewConfigured = webViewConfigured)
+            sources.healthOf = {
+                SourceHealthService.Health(
+                    ok = false,
+                    reason = reason,
+                    message = "stored",
+                    latencyMillis = 1,
+                    checkedAt = "2026-01-01T00:00:00Z",
+                )
+            }
+            val proto = sources.toProto(source)
+            return if (proto.hasHealth()) proto.health.reason else null
+        }
+        assertNull(health(webViewConfigured = true, reason = SourceProber.NEEDS_WEBVIEW))
+        assertEquals(SourceProber.NEEDS_WEBVIEW, health(webViewConfigured = false, reason = SourceProber.NEEDS_WEBVIEW))
+        assertEquals("SOURCE_DOWN", health(webViewConfigured = true, reason = "SOURCE_DOWN"))
+    }
+
+    @Test
     fun `an outage another call noted doesn't replace the site's own answer`() {
         val sources = sources()
         sources.first.webViewOutage = { _, _ -> "unreachable" }
