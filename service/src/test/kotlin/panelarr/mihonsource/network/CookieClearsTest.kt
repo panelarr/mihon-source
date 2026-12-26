@@ -5,9 +5,12 @@ package panelarr.mihonsource.network
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 /** What a jar takes from work that started before a clear or an import. */
 class CookieClearsTest {
@@ -62,5 +65,60 @@ class CookieClearsTest {
             save(site, "session=late")
         }
         assertEquals(mapOf("session" to "imported"), values())
+    }
+
+    @Test
+    fun `a late response can't put a login for the parent domain beside an imported one`() {
+        CookieClears.during {
+            jar.replace(listOf(Cookie.parse(site, "session=imported")!!))
+            save(site, "session=late; Domain=site.example")
+            save(other, "session=elsewhere")
+        }
+        assertEquals(listOf("imported"), jar.get(site).map { it.value })
+        assertEquals(listOf("elsewhere"), jar.get(other).map { it.value })
+    }
+
+    @Test
+    fun `an import or clear that couldn't be written is written when repeated`() {
+        val file = dir.resolve("jar.json")
+        val login = listOf(Cookie.parse(site, "session=imported")!!)
+
+        fun blockWrites() {
+            Files.deleteIfExists(file)
+            Files.createDirectories(file.resolve("blocker"))
+        }
+
+        fun allowWrites() {
+            Files.delete(file.resolve("blocker"))
+            Files.delete(file)
+        }
+
+        jar.all()
+        blockWrites()
+        assertFailsWith<IOException> { jar.replace(login) }
+        allowWrites()
+        jar.replace(login)
+        assertEquals(listOf("imported"), FileCookieJar(file).all().map { it.value })
+
+        blockWrites()
+        assertFailsWith<IOException> { jar.erase() }
+        allowWrites()
+        jar.erase()
+        assertEquals("[]", Files.readString(file).filterNot { it.isWhitespace() })
+    }
+
+    @Test
+    fun `session cookies stay session cookies after a reload`() {
+        val file = dir.resolve("jar.json")
+        save(site, "session=1")
+        save(site, "kept=2; Max-Age=3600")
+        val first = Files.readString(file)
+
+        fun persistence() = FileCookieJar(file).all().associate { it.name to it.persistent }
+        assertEquals(mapOf("session" to false, "kept" to true), persistence())
+
+        // As an earlier version rewrote it after a restart: persistent, until the latest date there is.
+        Files.writeString(file, first.replace(Regex("\"persistent\": false"), "\"persistent\": true"))
+        assertEquals(mapOf("session" to false, "kept" to true), persistence())
     }
 }

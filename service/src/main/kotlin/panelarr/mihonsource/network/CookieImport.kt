@@ -4,6 +4,7 @@ package panelarr.mihonsource.network
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -97,21 +98,26 @@ class CookieImport(
         val name = cookie.text("name") ?: return null
         val value = cookie.text("value") ?: return null
         val domain = cookie.text("domain") ?: return null
-        val expires = cookie.primitive("expirationDate")?.doubleOrNull ?: cookie.primitive("expires")?.doubleOrNull
         val session = cookie.primitive("session")?.booleanOrNull == true
+        val written = listOf("expirationDate", "expires").firstNotNullOfOrNull { key -> cookie[key]?.takeUnless { it is JsonNull } }
+        val expires = (written as? JsonPrimitive)?.doubleOrNull
+        // An expiry that can't be read mustn't make a cookie that never expires.
+        if (!session && written != null && !isExpiry(expires)) return null
         return Entry(
             name = name,
             value = value,
             domain = domain,
             hostOnly = cookie.primitive("hostOnly")?.booleanOrNull ?: !domain.startsWith('.'),
             path = cookie.text("path") ?: "/",
-            // Some exports write -1 for a session cookie.
             expiresAt = expires?.takeIf { !session && it >= 0 }?.let(::millis),
             secure = cookie.primitive("secure")?.booleanOrNull == true,
             httpOnly = cookie.primitive("httpOnly")?.booleanOrNull == true,
             sameSite = sameSite(cookie.text("sameSite")),
         )
     }
+
+    /** A time, or the -1 some exports write for a session cookie. */
+    private fun isExpiry(value: Double?): Boolean = value != null && (value >= 0 || value == -1.0)
 
     /** A `Cookie` request header (`name=value; …`), as host-only session cookies of [url]'s host. */
     fun header(
@@ -207,7 +213,8 @@ class CookieImport(
             else -> null
         }
 
-    private fun millis(seconds: Double): Long = (seconds * MILLIS).toLong()
+    /** An expiry in milliseconds, from one written in seconds or, as some exports do, in milliseconds. */
+    private fun millis(time: Double): Long = (if (time < LEAST_MILLIS) time * MILLIS else time).toLong()
 
     private fun sameSite(text: String?): String? =
         when (text?.lowercase()) {
@@ -237,6 +244,9 @@ class CookieImport(
         private const val NAME_FIELD = 5
         private const val VALUE_FIELD = 6
         private const val MILLIS = 1000
+
+        /** As seconds this is past the year 5000, as milliseconds in 1973: nothing that large is in seconds. */
+        private const val LEAST_MILLIS = 100_000_000_000.0
         private const val HTTP_ONLY = "#HttpOnly_"
         private val BYTE_ORDER_MARK = Char(0xFEFF).toString()
         private const val NAME_SEPARATORS = " ;,=\""

@@ -31,8 +31,10 @@ import panelarr.mihonsource.fixtures.FakeSite
 import panelarr.mihonsource.fixtures.TestExtensions
 import panelarr.source.v1.listSourcesRequest
 import panelarr.source.v1.popularRequest
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -219,6 +221,23 @@ class CookieApiTest {
     }
 
     @Test
+    fun `cached results are dropped even when the jar can't be written`() {
+        import(en, "session=s3cret")
+        popular(en)
+        val file = Files.list(dir.resolve("data/cookies")).use { it.toList().single() }
+        // A directory with something in it can't be replaced by the new file.
+        Files.delete(file)
+        Files.createDirectories(file.resolve("blocker"))
+
+        assertFailsWith<StatusException> { clear(en) }
+        popular(en)
+        assertEquals(2, site.requestsTo("/api/popular").size)
+        assertFailsWith<StatusException> { import(en, "session=s3cret-new") }
+        popular(en)
+        assertEquals(3, site.requestsTo("/api/popular").size)
+    }
+
+    @Test
     fun `a shared jar is named, as clearing it affects the other sources`() {
         runBlocking {
             service.integrations.putProfile(
@@ -240,11 +259,48 @@ class CookieApiTest {
                 )
             }
         }
+        popular(fr)
         assertEquals("family", import(en, "a=s3cret").sharedCookieJar)
         assertEquals("family", list(fr).sharedCookieJar)
         assertEquals(listOf("a"), names(fr))
-        assertEquals("family", clear(fr).sharedCookieJar)
-        assertEquals(emptyList(), names(en))
+        // The other source's cached result went with the old cookies, as it does on a clear.
+        popular(fr)
+        popular(fr)
+        assertEquals(2, site.requestsTo("/api/popular").size)
+        assertEquals("family", clear(en).sharedCookieJar)
+        assertEquals(emptyList(), names(fr))
+        popular(fr)
+        assertEquals(3, site.requestsTo("/api/popular").size)
+    }
+
+    @Test
+    fun `a call made after a clear doesn't join one that started before it`() {
+        val asked = Semaphore(0)
+        val answer = CountDownLatch(1)
+        site.override = { request ->
+            if (request.url.encodedPath != "/api/popular") {
+                null
+            } else {
+                asked.release()
+                answer.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                MockResponse
+                    .Builder()
+                    .addHeader("Content-Type", "application/json")
+                    .body("""{"items":[],"hasNext":false}""")
+                    .build()
+            }
+        }
+        runBlocking {
+            val before = async(Dispatchers.IO) { popular(en) }
+            assertTrue(asked.tryAcquire(TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            clear(en)
+            val after = async(Dispatchers.IO) { popular(en) }
+            val askedAgain = asked.tryAcquire(TIMEOUT_SECONDS / 2, TimeUnit.SECONDS)
+            answer.countDown()
+            before.await()
+            after.await()
+            assertTrue(askedAgain, "the later call waited for the earlier one's result")
+        }
     }
 
     @Test

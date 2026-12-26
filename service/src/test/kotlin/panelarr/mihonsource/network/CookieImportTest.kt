@@ -103,6 +103,46 @@ class CookieImportTest {
     }
 
     @Test
+    fun `a JSON expiry is read in seconds or milliseconds, and one that can't be read isn't dropped`() {
+        fun entry(
+            name: String,
+            expiry: String,
+        ) = """{"name": "$name", "value": "s3cret", "domain": "site.example", $expiry}"""
+        val entries =
+            listOf(
+                entry("millis", """"expirationDate": ${FUTURE * 1000}"""),
+                entry("null", """"expirationDate": null"""),
+                entry("minus", """"expires": -1"""),
+                entry("fallback", """"expirationDate": null, "expires": $FUTURE"""),
+                entry("oldMillis", """"expirationDate": ${PAST * 1000}"""),
+                entry("iso", """"expirationDate": "2001-01-01T00:00:00Z""""),
+                entry("http", """"expires": "Mon, 01 Jan 2001 00:00:00 GMT""""),
+                entry("object", """"expires": {}"""),
+                entry("nan", """"expires": "NaN""""),
+                entry("negative", """"expires": -2"""),
+            )
+        val result = parser.json(entries.joinToString(prefix = "[", postfix = "]"))
+
+        val cookies = result.cookies.associateBy { it.name }
+        assertEquals(setOf("millis", "null", "minus", "fallback"), cookies.keys)
+        assertEquals(FUTURE * 1000, cookies.getValue("millis").expiresAt)
+        assertEquals(FUTURE * 1000, cookies.getValue("fallback").expiresAt)
+        assertFalse(cookies.getValue("null").persistent || cookies.getValue("minus").persistent)
+        assertEquals(
+            listOf(Skipped(SkipReason.EXPIRED, 5, "oldMillis")) + (6..10).map { Skipped(SkipReason.INVALID, it) },
+            result.skipped,
+        )
+        assertNoSecret(result)
+    }
+
+    @Test
+    fun `of cookies with the same name, domain and path the last one wins`() {
+        val result = parser.header("a=1; a=2; b=3", "https://www.site.example/".toHttpUrl())
+        assertEquals(listOf("a" to "2", "b" to "3"), result.cookies.map { it.name to it.value })
+        assertEquals(emptyList(), result.skipped)
+    }
+
+    @Test
     fun `a Cookie header gives host-only session cookies of its URL`() {
         val result = parser.header("Cookie: a=s3cret-1; b=s3cret=2 ;s3cret-3; =s3cret-4;", "https://www.site.example/x".toHttpUrl())
         assertEquals(listOf("a" to "s3cret-1", "b" to "s3cret=2"), result.cookies.map { it.name to it.value })
@@ -148,5 +188,6 @@ class CookieImportTest {
     private companion object {
         const val NOW_SECONDS = 1_000_000_000L
         const val FUTURE = 2_000_000_000L
+        const val PAST = 900_000_000L
     }
 }

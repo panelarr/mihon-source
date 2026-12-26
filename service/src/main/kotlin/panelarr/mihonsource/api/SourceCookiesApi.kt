@@ -4,6 +4,7 @@ package panelarr.mihonsource.api
 
 import eu.kanade.tachiyomi.source.online.HttpSource
 import okhttp3.Cookie
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import panelarr.mihon.v1.ClearSourceCookiesRequest
 import panelarr.mihon.v1.ClearSourceCookiesResponse
@@ -52,35 +53,15 @@ class SourceCookiesApi(
         val sites = sitesOf(source)
         check(sites.isNotEmpty()) { "this source has no web site, so it takes no cookies" }
         val parser = CookieImport(sites.map { it.host }.toSet())
-        val result =
-            when (request.format) {
-                CookieFormat.COOKIE_FORMAT_NETSCAPE -> {
-                    parser.netscape(request.text)
-                }
-
-                CookieFormat.COOKIE_FORMAT_JSON -> {
-                    parser.json(request.text)
-                }
-
-                CookieFormat.COOKIE_FORMAT_HEADER -> {
-                    // The URL isn't echoed: its query may hold a token.
-                    val url =
-                        if (request.url.isBlank()) {
-                            sites.first()
-                        } else {
-                            requireNotNull(request.url.trim().toHttpUrlOrNull()) { "url must be an http(s) URL" }
-                        }
-                    parser.header(request.text, url)
-                }
-
-                else -> {
-                    throw IllegalArgumentException("format is required")
-                }
-            }
+        val result = parse(parser, request, sites.first())
         val (jar, shared) = jarOf(source.id)
         if (result.cookies.isNotEmpty()) {
-            jar.replace(result.cookies)
-            dropResults(source.id, shared)
+            // Memory changes even when the file can't be written, so the results go either way.
+            try {
+                jar.replace(result.cookies)
+            } finally {
+                dropResults(source.id, shared)
+            }
         }
         return importSourceCookiesResponse {
             imported = result.cookies.size
@@ -107,12 +88,46 @@ class SourceCookiesApi(
         }
     }
 
+    private fun parse(
+        parser: CookieImport,
+        request: ImportSourceCookiesRequest,
+        home: HttpUrl,
+    ): CookieImport.Result =
+        when (request.format) {
+            CookieFormat.COOKIE_FORMAT_NETSCAPE -> {
+                parser.netscape(request.text)
+            }
+
+            CookieFormat.COOKIE_FORMAT_JSON -> {
+                parser.json(request.text)
+            }
+
+            CookieFormat.COOKIE_FORMAT_HEADER -> {
+                // The URL isn't echoed: its query may hold a token.
+                val url =
+                    if (request.url.isBlank()) {
+                        home
+                    } else {
+                        requireNotNull(request.url.trim().toHttpUrlOrNull()) { "url must be an http(s) URL" }
+                    }
+                parser.header(request.text, url)
+            }
+
+            else -> {
+                throw IllegalArgumentException("format is required")
+            }
+        }
+
     fun clear(request: ClearSourceCookiesRequest): ClearSourceCookiesResponse {
         val source = sources.get(request.sourceId)
         val domain = request.domain.takeIf { it.isNotEmpty() }?.let(::canonicalDomain)
         val (jar, shared) = jarOf(source.id)
-        val erased = jar.erase(domain)
-        dropResults(source.id, shared)
+        val erased =
+            try {
+                jar.erase(domain)
+            } finally {
+                dropResults(source.id, shared)
+            }
         return clearSourceCookiesResponse {
             removed = erased
             shared?.let { sharedCookieJar = it }

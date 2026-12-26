@@ -7,6 +7,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import panelarr.mihonsource.storage.JsonFile
 import java.nio.file.Path
 
@@ -78,6 +79,12 @@ class FileCookieJar(
     fun merge(
         incoming: List<Cookie>,
         since: Long = CookieClears.startedAt(),
+    ): Int = apply(incoming, since).also { if (it > 0) persist() }
+
+    /** [merge] in memory only. */
+    private fun apply(
+        incoming: List<Cookie>,
+        since: Long,
     ): Int {
         val time = now()
         var changed = 0
@@ -91,7 +98,6 @@ class FileCookieJar(
                 else -> cookies.add(cookie).also { changed++ }
             }
         }
-        if (changed > 0) persist()
         return changed
     }
 
@@ -139,13 +145,21 @@ class FileCookieJar(
         return erased.count { it.expiresAt > time }
     }
 
-    /** Stores the cookies of a login brought in from outside: work that started earlier can't replace them. */
+    /**
+     * Stores the cookies of a login brought in from outside: work that started earlier can't
+     * store cookies anywhere under their registrable domain, where it would be sent beside them.
+     */
     @Synchronized
     fun replace(incoming: List<Cookie>) {
         if (incoming.isEmpty()) return
-        mark(incoming.map { it.domain })
-        merge(incoming, since = generation)
+        mark(incoming.map { registrable(it.domain) })
+        apply(incoming, since = generation)
+        // Also when nothing differs: after a failed write, memory is ahead of the file.
+        persist()
     }
+
+    /** Addresses and single-label hosts have none, and stand for themselves. */
+    private fun registrable(host: String): String = "http://$host".toHttpUrlOrNull()?.topPrivateDomain() ?: host
 
     private fun mark(domains: List<String?>) {
         val mark = CookieClears.next()
@@ -194,9 +208,11 @@ class FileCookieJar(
                     .Builder()
                     .name(name)
                     .value(value)
-                    .expiresAt(expiresAt)
                     .path(path)
                     .apply {
+                        // Setting any expiry makes a cookie persistent. Earlier versions rewrote session
+                        // cookies as persistent ones expiring at the latest date there is.
+                        if (persistent && this@StoredCookie.expiresAt < LATEST_DATE) expiresAt(this@StoredCookie.expiresAt)
                         if (hostOnly) hostOnlyDomain(domain) else domain(domain)
                         if (secure) secure()
                         if (httpOnly) httpOnly()
@@ -205,6 +221,9 @@ class FileCookieJar(
             }.getOrNull()
 
         companion object {
+            /** The end of year 9999: what OkHttp gives a session cookie, and the latest it takes. */
+            private const val LATEST_DATE = 253_402_300_799_999L
+
             fun of(cookie: Cookie) =
                 StoredCookie(
                     name = cookie.name,
