@@ -39,8 +39,10 @@ import panelarr.mihonsource.extension.ExtensionManager
 import panelarr.mihonsource.extension.ExtensionRecord
 import java.io.EOFException
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.ProtocolException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.nio.file.Path
 import java.time.Duration
@@ -169,6 +171,25 @@ class MihonSourcesTest {
         assertEquals("NOT_FOUND", SourceErrors.outcome(failure(HttpException(404), sources)))
         assertEquals("SOURCE_DOWN", SourceErrors.outcome(failure(ConnectException("refused"), sources)))
         assertEquals("SOURCE_DOWN", SourceErrors.outcome(failure(SocketTimeoutException("timeout"), sources)))
+    }
+
+    @Test
+    fun `a call timeout is the network failing, also after a refused WebView`() {
+        val refused = sources().apply { first.webViewRefusal = { _, _ -> "no WebView here" } }
+        // What OkHttp reports for a call that ran out of time: the last cause is how it broke off.
+        for (cause in listOf(IOException("Canceled"), SocketException("Socket closed"))) {
+            val timeout = InterruptedIOException("timeout").apply { initCause(cause) }
+            // `await` wraps it once more.
+            for (error in listOf(timeout, IOException(timeout.message, timeout))) {
+                for (sources in listOf(sources(), refused)) {
+                    val status = failure(error, sources)
+                    assertEquals("SOURCE_DOWN", SourceErrors.outcome(status), cause.toString())
+                    assertEquals("the source timed out", status.status.description, cause.toString())
+                }
+            }
+        }
+        // A call cancelled for another reason didn't time out.
+        assertEquals("couldn't reach the source: Canceled", failure(IOException("Canceled")).status.description)
     }
 
     @Test

@@ -23,16 +23,19 @@ class NetworkUnitTest {
     @Test
     fun `rate limiter spaces requests after the burst`() {
         var now = 0L
-        val slept = mutableListOf<Long>()
-        val limiter =
-            RateLimiter(2, TimeUnit.SECONDS.toNanos(1), burst = 0, nanoTime = { now }, sleep = {
-                slept += it
-                now += it
-            })
-        repeat(2) { assertEquals(0, limiter.acquire()) }
-        assertEquals(TimeUnit.MILLISECONDS.toNanos(500), limiter.acquire())
+        val limiter = RateLimiter(2, TimeUnit.SECONDS.toNanos(1), burst = 0, nanoTime = { now }, sleep = { now += it })
+
+        fun waited(): Long {
+            val before = now
+            assertTrue(limiter.acquire())
+            return now - before
+        }
+        repeat(2) { assertEquals(0, waited()) }
+        // To the nanosecond the bucket's rounding allows.
+        val half = TimeUnit.MILLISECONDS.toNanos(500)
+        assertTrue(waited() in half..half + 1)
         now += TimeUnit.SECONDS.toNanos(10)
-        assertEquals(0, limiter.acquire())
+        assertEquals(0, waited())
     }
 
     @Test

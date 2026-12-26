@@ -349,6 +349,32 @@ class SolverQueueTest {
     }
 
     @Test
+    fun `requests through different proxies don't share a clearance`() {
+        val settings = SolverSettings("s", "Solver", SolverSettings.Type.FLARESOLVERR, solver.url("/").toString())
+
+        fun solve(
+            path: String,
+            proxyHost: String,
+        ) = executor.submit<Solution> {
+            val proxy = EffectiveProfile.Proxy(java.net.Proxy.Type.HTTP, proxyHost, PROXY_PORT, null, null)
+            solvers.solve(settings, site.url(path).toString(), site.hostName, proxy, SolveWaiter({ false }, {}))
+        }
+        hold("/a")
+        val first = solve("/a", "one.example")
+        eventually { asked.size == 1 }
+        val other = solve("/b", "two.example")
+        val same = solve("/c", "one.example")
+        eventually { solvers.waiting() == 3 }
+        release("/a")
+
+        assertEquals(page("/a"), first.get(WAIT_SECONDS, TimeUnit.SECONDS).html)
+        assertEquals(page("/b"), other.get(WAIT_SECONDS, TimeUnit.SECONDS).html)
+        assertEquals(page("/a"), same.get(WAIT_SECONDS, TimeUnit.SECONDS).html)
+        assertEquals(listOf("/a", "/b"), asked.toList())
+        assertEquals(1, solvingAtOnce.get())
+    }
+
+    @Test
     fun `a failed solve lets the next one run`() {
         val client = client()
         val (x) = client.busy()
@@ -386,5 +412,6 @@ class SolverQueueTest {
         const val ROUNDS = 20
         const val CALLERS = 24
         const val PAGES = 6
+        const val PROXY_PORT = 3128
     }
 }

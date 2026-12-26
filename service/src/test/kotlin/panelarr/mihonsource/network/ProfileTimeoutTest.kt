@@ -13,6 +13,7 @@ import okhttp3.Request
 import okhttp3.Response
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
+import panelarr.mihonsource.mihon.SourceErrors
 import panelarr.mihonsource.secret.SecretBox
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -25,6 +26,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 /** A network profile's timeouts, applied to a source's client. */
 class ProfileTimeoutTest {
@@ -162,6 +164,21 @@ class ProfileTimeoutTest {
         assertFailsWith<SocketTimeoutException> { client.get("/slow") }
 
         assertEquals(listOf(SHORT_MILLIS * 2, SHORT_MILLIS, SHORT_MILLIS).map { it.toInt() }, seen)
+    }
+
+    @Test
+    fun `a call timeout reads as the source timing out, however the call broke off`() {
+        val failures =
+            listOf("/slow" to null, "/slow-body" to null, "/challenged" to "s").map { (path, solverId) ->
+                assertFailsWith<IOException> { client(profile(call = SHORT_MILLIS, solverId = solverId)).get(path) }
+            }
+
+        failures.forEach { failure ->
+            val status = SourceErrors.toStatus(failure, 1)
+            assertEquals("the source timed out", status.status.description, failure.cause.toString())
+            assertEquals("SOURCE_DOWN", SourceErrors.outcome(status))
+            assertTrue(SourceErrors.transportFailed(failure), failure.cause.toString())
+        }
     }
 
     @Test
