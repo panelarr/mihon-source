@@ -96,11 +96,12 @@ class SourceContextsTest {
         loadTimeout: Duration = Duration.ofSeconds(5),
         idleTimeout: Duration = Duration.ofMinutes(5),
         candidates: List<Long> = emptyList(),
+        onSourceUnknown: () -> Unit = {},
     ): CdpWebViewProvider {
         val config = WebViewConfig(url, maxPages = maxPages, loadTimeout = loadTimeout, idleTimeout = idleTimeout)
         val browser = CdpBrowser(config).also { browsers += it }
         val sources = WebViewSources { id -> settings[id] ?: fail("no settings for source $id") }
-        return CdpWebViewProvider(browser, config, sources, candidates = { candidates }).also {
+        return CdpWebViewProvider(browser, config, sources, onSourceUnknown = onSourceUnknown, candidates = { candidates }).also {
             AndroidHost.webViewProvider = it
         }
     }
@@ -200,6 +201,23 @@ class SourceContextsTest {
         assertEquals("finished http://site.example/", recorder.next())
         assertTrue(fake.sent("Target.createBrowserContext").isEmpty())
         assertTrue(fake.sent("Page.navigate").isEmpty())
+    }
+
+    @Test
+    fun `a refused view is counted once, however often it loads and however many sources it may belong to`() {
+        var refused = 0
+        provider(fake().url, candidates = listOf(1, 2), onSourceUnknown = { refused++ })
+        source(1)
+        val (view, recorder) = view(null)
+        repeat(2) {
+            view.loadUrl("http://site.example/")
+            assertContains(recorder.next(), "can't tell which source this WebView works for")
+            assertEquals("finished http://site.example/", recorder.next())
+        }
+        val (known, events) = view(1)
+        known.loadUrl("http://site.example/")
+        assertEquals("finished http://site.example/", events.next())
+        assertEquals(1, refused)
     }
 
     @Test

@@ -113,7 +113,8 @@ class MihonSources(
         if (SourceErrors.transportFailed(error) || SourceErrors.alreadyDefinite(error)) return null
         // The extension's own withTimeout throws the same type, but before the call's time is up.
         if (error is TimeoutCancellationException && System.nanoTime() - started >= callTimeout.toNanos()) return null
-        return webViewRefusal(sourceId, started)?.let(SourceErrors::unsupported)
+        // With a browser, the only refusal is a view whose source can't be told.
+        return webViewRefusal(sourceId, started)?.let { SourceErrors.webViewRefused(it, sourceUnknown = webViewConfigured) }
     }
 
     fun toProto(source: MihonSource): ProtoSource =
