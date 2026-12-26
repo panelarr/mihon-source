@@ -32,7 +32,7 @@ Two HTTP routes have no RPC of their own:
 | `GET /v1/health` | The source API's Health: `DEGRADED` when some extensions failed to load. No credentials. |
 | `GET /metrics` | Prometheus metrics. Needs the `metrics` scope (or `admin`), or use the separate `MIHON_METRICS_PORT`. |
 
-Metrics include the JVM's, `mihon_source_call_seconds` (count, sum and max per `source`, `operation` and `outcome`, where the outcome is `ok`, an error reason such as `SOURCE_DOWN`, or a gRPC code name), `mihon_solver_solves_total` (per `solver` and `outcome`), `mihon_extensions` (per `status`), `mihon_sources`, `mihon_source_health` (per `source`), `mihon_cache_lookups_total` (per `operation` and `result`: `hit`, `miss`, `shared` or `bypass`), and for [jobs](#jobs) `mihon_job_runs_total` (per `job`, `status` and `trigger`), `mihon_job_duration_seconds` (per `job`) and `mihon_job_running` (per `job`, 1 while it runs). Labels never contain URLs, queries or credentials.
+Metrics include the JVM's, `mihon_source_call_seconds` (count, sum and max per `source`, `operation` and `outcome`, where the outcome is `ok`, an error reason such as `SOURCE_DOWN`, or a gRPC code name), `mihon_solver_solves_total` (per `solver` and `outcome`), `mihon_webview_refusals_total` (per `cause`: `no_browser` or `source_unknown`, one per refused WebView), `mihon_extensions` (per `status`), `mihon_sources`, `mihon_source_health` (per `source`), `mihon_cache_lookups_total` (per `operation` and `result`: `hit`, `miss`, `shared` or `bypass`), and for [jobs](#jobs) `mihon_job_runs_total` (per `job`, `status` and `trigger`), `mihon_job_duration_seconds` (per `job`) and `mihon_job_running` (per `job`, 1 while it runs). Labels never contain URLs, queries or credentials.
 
 A Prometheus scrape config with a key:
 
@@ -185,6 +185,8 @@ Failures use gRPC status codes. When the source (not the request) is the problem
 | `NOT_FOUND` | The source, series, chapter or page doesn't exist | `NOT_FOUND` | 404 |
 | `LOGIN_REQUIRED` | The site wants a login | `UNAUTHENTICATED` / `PERMISSION_DENIED` | 401 / 403 |
 | `UNSUPPORTED` | This call can't work as things are: the source doesn't support it, the site turned it down with another HTTP status (405, for example), or it needs a WebView the service can't provide. Don't retry | `UNIMPLEMENTED` | 501 |
+
+A WebView refused because the service can't tell which of an extension's sources it works for (see [extensions](extensions.md#webview)) adds `detail=WEBVIEW_SOURCE_UNKNOWN` to the `ErrorInfo` metadata of its `UNSUPPORTED` error. Like `detail=WEBVIEW_UNAVAILABLE` on `SOURCE_DOWN`, it refines the reason.
 
 Store calls (`AddStore`, `RefreshStore`, `InstallFromStore`) say what failed when a store or a file it lists can't be used, with an `ErrorInfo` in domain `mihon.panelarr`: `STORE_FETCH_FAILED` (UNAVAILABLE, 503) when a download failed, `STORE_INVALID` (INVALID_ARGUMENT, 400) when the store's content can't be used or its signing key doesn't match. So an UNAVAILABLE with `STORE_FETCH_FAILED` is the store's problem, and one without a reason is this service's.
 

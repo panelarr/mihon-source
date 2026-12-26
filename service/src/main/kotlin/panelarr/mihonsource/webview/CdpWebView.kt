@@ -39,6 +39,7 @@ import panelarr.mihonsource.config.WebViewConfig
 import java.time.Duration
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -57,6 +58,8 @@ class CdpWebViewProvider(
     val outages: WebViewNotes = WebViewNotes(),
     /** When each source's WebViews were last refused because their source couldn't be told. */
     val refusals: WebViewNotes = WebViewNotes(),
+    /** Told once for each view refused because its source can't be told, on its first load. */
+    private val onSourceUnknown: () -> Unit = {},
     /** The sources the calling code may be working for, when it can't be told which. */
     private val candidates: () -> List<Long> = { emptyList() },
 ) : WebViewProvider {
@@ -75,6 +78,7 @@ class CdpWebViewProvider(
             mayBelongTo = if (sources != null && source == null) candidates() else emptyList(),
             outages = outages,
             refusals = refusals,
+            onSourceUnknown = onSourceUnknown,
         )
     }
 }
@@ -127,6 +131,7 @@ internal class CdpWebView(
     /** The sources an [unidentified] view may work for: its refusal is noted for each. */
     private val mayBelongTo: List<Long> = emptyList(),
     private val refusals: WebViewNotes? = null,
+    private val onSourceUnknown: () -> Unit = {},
 ) : WebViewEngine {
     /** The source a view works for, and where its settings come from. */
     class Owner(
@@ -192,6 +197,7 @@ internal class CdpWebView(
     )
 
     private val log = LoggerFactory.getLogger(CdpWebView::class.java)
+    private val refusalCounted = AtomicBoolean()
     private val scope =
         CoroutineScope(
             // The source goes along to every thread, so extension code the view calls works for it too.
@@ -379,6 +385,7 @@ internal class CdpWebView(
             }
 
             is WebViewSettingsException -> {
+                if (unidentified && refusalCounted.compareAndSet(false, true)) onSourceUnknown()
                 mayBelongTo.forEach { refusals?.record(it, e.message.orEmpty()) }
                 e.message.orEmpty()
             }

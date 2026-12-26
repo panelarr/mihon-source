@@ -30,6 +30,7 @@ class MihonSources(
     private val extensions: ExtensionManager,
     private val metrics: Metrics? = null,
     private val callTimeout: Duration = Duration.ofMinutes(2),
+    private val webViewConfigured: Boolean = false,
 ) {
     /** Last health check per source, set once health checking is wired up. */
     @Volatile
@@ -112,7 +113,8 @@ class MihonSources(
         if (SourceErrors.transportFailed(error) || SourceErrors.alreadyDefinite(error)) return null
         // The extension's own withTimeout throws the same type, but before the call's time is up.
         if (error is TimeoutCancellationException && System.nanoTime() - started >= callTimeout.toNanos()) return null
-        return webViewRefusal(sourceId, started)?.let(SourceErrors::unsupported)
+        // With a browser, the only refusal is a view whose source can't be told.
+        return webViewRefusal(sourceId, started)?.let { SourceErrors.webViewRefused(it, sourceUnknown = webViewConfigured) }
     }
 
     fun toProto(source: MihonSource): ProtoSource =
@@ -127,7 +129,8 @@ class MihonSources(
             compatIds += Mapping.compatIds(source.id)
             val enabled = checksEnabled(source.id)
             if (!enabled) health = sourceHealth { checksDisabled = true }
-            healthOf(source.id)?.let { last ->
+            // A stored "needs a browser" result is out of date once one is configured.
+            healthOf(source.id)?.takeUnless { webViewConfigured && it.reason == SourceProber.NEEDS_WEBVIEW }?.let { last ->
                 health =
                     sourceHealth {
                         checksDisabled = !enabled
@@ -171,7 +174,8 @@ class MihonSources(
             }
             if (source.resolvable) add(SourceCapability.SOURCE_CAPABILITY_RESOLVE_URL)
             if (source.configurable) add(SourceCapability.SOURCE_CAPABILITY_SETTINGS)
-            if (source.needsWebView) add(SourceCapability.SOURCE_CAPABILITY_NEEDS_WEBVIEW)
+            // A need the service can't meet: with a browser configured, the source is like any other.
+            if (source.needsWebView && !webViewConfigured) add(SourceCapability.SOURCE_CAPABILITY_NEEDS_WEBVIEW)
             if (rating(source.extension) == ContentRating.CONTENT_RATING_NSFW) add(SourceCapability.SOURCE_CAPABILITY_NSFW)
         }
 

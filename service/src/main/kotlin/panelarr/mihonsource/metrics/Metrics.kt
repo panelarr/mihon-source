@@ -182,6 +182,16 @@ class Metrics {
             .increment()
     }
 
+    /** A WebView nobody could be given: [cause] is "no_browser" or "source_unknown". */
+    fun webViewRefusal(cause: String) {
+        Counter
+            .builder("mihon_webview_refusals")
+            .description("WebViews refused to extensions")
+            .tag("cause", cause)
+            .register(registry)
+            .increment()
+    }
+
     /**
      * A failure talking to the browser: [kind] is "connect", "disconnect", "timeout",
      * "load", "protocol" or "busy" (no free page in time).

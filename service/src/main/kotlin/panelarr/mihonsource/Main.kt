@@ -137,7 +137,13 @@ class Application(
                         val network = networks.forSource(id)
                         WebViewSourceSettings(network.profile().proxy, network::userAgentFor, network.jar())
                     }
-                CdpWebViewProvider(browser, config.webView!!, sourceSettings, refusals = webViewRefusals) {
+                CdpWebViewProvider(
+                    browser,
+                    config.webView!!,
+                    sourceSettings,
+                    refusals = webViewRefusals,
+                    onSourceUnknown = { metrics.webViewRefusal("source_unknown") },
+                ) {
                     sourceFinder?.candidates().orEmpty()
                 }
             }
@@ -153,6 +159,7 @@ class Application(
         // On a thread of the extension's own, any of its sources may be the one that asked.
         refusedForNoBrowser =
             WebViewRefusals { sourceId ->
+                metrics.webViewRefusal("no_browser")
                 val asking = sourceId?.let(::listOf) ?: finder.candidates()
                 asking.forEach { webViewRefusals.record(it, WebView.MESSAGE_UNSUPPORTED) }
             }
@@ -182,7 +189,7 @@ class Application(
             failed = { extensions.list().count { !it.loaded } },
             sources = { extensions.sources().size },
         )
-        val sources = MihonSources(extensions, metrics)
+        val sources = MihonSources(extensions, metrics, webViewConfigured = webView != null)
         val prober = SourceProber(sources, webViewConfigured = webView != null)
         val health = SourceHealthService(dataDir.resolve("config/source-health.json"), metrics)
         val healthSchedules =
