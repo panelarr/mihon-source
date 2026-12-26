@@ -44,6 +44,8 @@ The common setup, a solver for every source, is one step: add the solver while n
 
 A request counts as an anti-bot challenge when the site answers 403 or 503 with `cf-mitigated: challenge`, with a Cloudflare `Server` header, or with a challenge page in the body. A challenge is sent to the source's solver. Requests made after that use the clearance cookies and the user agent the solver reported, unless the profile pins a fixed user agent. A challenge with no solver configured fails with the `CLOUDFLARE_CHALLENGE` error reason. Other 403 and 503 responses are logged with the host, status and `Server` header, which helps when a challenge isn't recognized.
 
+If the site still challenges a request after it was solved and the solver has **response fallback** on, the solver's own copy of the page is used instead. A solver returns what its browser shows, so a JSON or plain text answer comes wrapped in the browser's viewer page. For `GET` requests the body is taken back out of it; any other page is passed on as it is.
+
 ## The browser service for WebView sources
 
 Some extensions need a WebView. mihon-source has no browser of its own; it can use an optional headless Chromium running as its own container, spoken to over the Chrome DevTools Protocol (CDP). Without `MIHON_WEBVIEW_URL` nothing changes: WebView sources fail as before, and checks, health and the [compatibility checker](compat-check.md) report them as `NEEDS_WEBVIEW`, with a hint on enabling the browser.

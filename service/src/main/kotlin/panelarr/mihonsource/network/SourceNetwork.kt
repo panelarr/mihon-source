@@ -305,15 +305,25 @@ class SourceNetwork(
         retry: Request,
         solution: Solution,
         html: String,
-    ): Response =
-        Response
+    ): Response {
+        // The solver only ever GETs, so its JSON must not pass for the answer to another method.
+        val text = if (retry.method == "GET") BrowserViewer.rawText(html) else null
+        val type =
+            when {
+                text == null -> HTML
+                text.trimStart().let { it.startsWith('{') || it.startsWith('[') } -> JSON
+                else -> TEXT
+            }
+        return Response
             .Builder()
             .request(retry)
             .protocol(Protocol.HTTP_1_1)
             .code(if (solution.status in SUCCESS) solution.status else HTTP_OK)
             .message("OK (from solver)")
-            .body(html.toResponseBody(HTML))
+            .header("Content-Type", type.toString())
+            .body((text ?: html).toResponseBody(type))
             .build()
+    }
 
     private inner class ProfileProxySelector : ProxySelector() {
         override fun select(uri: URI?): List<java.net.Proxy> {
@@ -351,6 +361,8 @@ class SourceNetwork(
         const val HTTP_OK = 200
         val SUCCESS = 200..299
         val HTML = "text/html; charset=utf-8".toMediaType()
+        val JSON = "application/json; charset=utf-8".toMediaType()
+        val TEXT = "text/plain; charset=utf-8".toMediaType()
     }
 }
 
