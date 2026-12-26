@@ -55,7 +55,8 @@ object SourceErrors {
         if (error is CancellationException && error !is TimeoutCancellationException) throw error
         val cause = rootCause(error)
         return when {
-            error is TimeoutCancellationException || cause is SocketTimeoutException || cause is TimeoutException -> {
+            error is TimeoutCancellationException || cause is SocketTimeoutException || cause is TimeoutException ||
+                callTimedOut(error) -> {
                 status(Code.UNAVAILABLE, "SOURCE_DOWN", "the source timed out")
             }
 
@@ -157,11 +158,19 @@ object SourceErrors {
 
     /** Whether [error] is the network failing on the way to the site, or dropping the connection. */
     fun transportFailed(error: Throwable): Boolean =
-        when (rootCause(error)) {
-            is SocketException, is UnknownHostException, is InterruptedIOException, is SSLException -> true
-            is EOFException, is ProtocolException, is StreamResetException, is ConnectionShutdownException -> true
-            else -> false
-        }
+        callTimedOut(error) ||
+            when (rootCause(error)) {
+                is SocketException, is UnknownHostException, is InterruptedIOException, is SSLException -> true
+                is EOFException, is ProtocolException, is StreamResetException, is ConnectionShutdownException -> true
+                else -> false
+            }
+
+    // A call out of time breaks off in whatever it was doing, and OkHttp keeps that ("Socket
+    // closed", "Canceled") as the cause of its own "timeout". Unless the site's answer is in there.
+    private fun callTimedOut(error: Throwable): Boolean =
+        !siteAnswered(error) &&
+            generateSequence(error) { current -> current.cause?.takeIf { it !== current } }
+                .any { it is InterruptedIOException && it.message == CALL_TIMEOUT }
 
     /**
      * Whether [error] already says what's wrong with the request: a status of our own, or a
@@ -244,6 +253,8 @@ object SourceErrors {
         }
     }
 
+    /** The message OkHttp gives a call that ran out of time. */
+    private const val CALL_TIMEOUT = "timeout"
     private const val JSON_ACCESSORS = "kotlinx.serialization.json.JsonElementKt"
     private const val HTTP_UNAUTHORIZED = 401
     private const val HTTP_FORBIDDEN = 403

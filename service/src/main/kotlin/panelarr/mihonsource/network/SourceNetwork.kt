@@ -27,7 +27,6 @@ import java.net.SocketAddress
 import java.net.URI
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -55,7 +54,7 @@ class SourceNetwork(
     private var cached: EffectiveProfile = EffectiveProfile.DIRECT
     private var sourceLimiter: RateLimiter? = null
     private val hostLimiters = ConcurrentHashMap<String, RateLimiter>()
-    private var concurrency: Pair<Int, Semaphore>? = null
+    private var concurrency: ConcurrencyLimit? = null
 
     /** The profile in effect now. */
     fun profile(): EffectiveProfile {
@@ -224,24 +223,24 @@ class SourceNetwork(
 
     private fun limits(chain: Interceptor.Chain): Response {
         val profile = profile()
-        val semaphore = semaphoreFor(profile.concurrency)
-        semaphore?.acquire()
+        // A call out of time or cancelled stops waiting: OkHttp reports either from "Canceled".
+        val gone = chain.call()::isCanceled
+        val permits = concurrencyFor(profile.concurrency)
+        if (permits?.acquire(gone) == false) throw IOException("Canceled")
         try {
             profile.rateLimit?.let { limit ->
-                limiterFor(limit, chain.request().url.host).acquire()
+                if (!limiterFor(limit, chain.request().url.host).acquire(gone)) throw IOException("Canceled")
             }
             return chain.proceed(chain.request())
         } finally {
-            semaphore?.release()
+            permits?.release()
         }
     }
 
     @Synchronized
-    private fun semaphoreFor(limit: Int): Semaphore? {
+    private fun concurrencyFor(limit: Int): ConcurrencyLimit? {
         if (limit <= 0) return null
-        val current = concurrency
-        if (current?.first == limit) return current.second
-        return Semaphore(limit, true).also { concurrency = limit to it }
+        return concurrency?.takeIf { it.permits == limit } ?: ConcurrencyLimit(limit).also { concurrency = it }
     }
 
     @Synchronized

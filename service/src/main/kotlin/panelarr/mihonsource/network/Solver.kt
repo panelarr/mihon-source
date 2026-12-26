@@ -59,10 +59,10 @@ class SolveWaiter(
 
 /**
  * Talks to FlareSolverr-compatible solvers (FlareSolverr, Byparr). Solves for the same
- * solver and host are coalesced: while one is running, other requests wait for its
- * result instead of starting their own. The clearance in that result serves them all, the
- * page doesn't: it is one URL's, so [solvePage] gets another URL's. A solver is only ever
- * asked once at a time for a host.
+ * solver, host and proxy are coalesced: while one is running, other requests wait for its
+ * result instead of starting their own. The clearance in that result serves them all (it is
+ * bound to the client's address, hence the proxy), the page doesn't: it is one URL's, so
+ * [solvePage] gets another URL's. A solver is only ever asked once at a time for a host.
  *
  * A solve belongs to the requests waiting for it. One that gives up stops waiting at once;
  * a queued solve that nobody waits for any more is skipped when its turn comes. A solve
@@ -76,11 +76,18 @@ class SolverClient(
     private val json = Json { ignoreUnknownKeys = true }
 
     /** The solves queued or running, by what they are for. */
-    private val inFlight = ConcurrentHashMap<String, Flight>()
+    private val inFlight = ConcurrentHashMap<FlightKey, Flight>()
 
     /** The last solve queued for each solver and host. */
     private val turns = ConcurrentHashMap<String, CompletableFuture<Unit>>()
     private val worker = Executors.newVirtualThreadPerTaskExecutor()
+
+    /** What requests can share a solve for: a clearance when [page] is null, else that URL's page. */
+    private data class FlightKey(
+        val turn: String,
+        val proxy: EffectiveProfile.Proxy?,
+        val page: String?,
+    )
 
     private class Flight {
         val result = CompletableFuture<Solution>()
@@ -104,11 +111,11 @@ class SolverClient(
         proxy: EffectiveProfile.Proxy?,
         waiter: SolveWaiter,
     ): Solution {
-        val key = hostKey(solver, host)
-        return coalesced(key, key, solver, waiter) { request(solver, url, proxy) }
+        val key = FlightKey(hostKey(solver, host), proxy, page = null)
+        return coalesced(key, solver, waiter) { request(solver, url, proxy) }
     }
 
-    /** A solution whose page is [url]'s. Requests for the same URL share it. */
+    /** A solution whose page is [url]'s. Requests for the same URL through the same proxy share it. */
     fun solvePage(
         solver: SolverSettings,
         url: String,
@@ -116,8 +123,8 @@ class SolverClient(
         proxy: EffectiveProfile.Proxy?,
         waiter: SolveWaiter,
     ): Solution {
-        val turn = hostKey(solver, host)
-        return coalesced("$turn|$url", turn, solver, waiter) { request(solver, url, proxy) }
+        val key = FlightKey(hostKey(solver, host), proxy, url)
+        return coalesced(key, solver, waiter) { request(solver, url, proxy) }
     }
 
     private fun hostKey(
@@ -125,10 +132,9 @@ class SolverClient(
         host: String,
     ) = "${solver.id}|${solver.url}|$host"
 
-    /** Waits for the solve of [key], queueing it in [turn]'s line if there is none yet. */
+    /** Waits for the solve of [key], queueing it in its host's line if there is none yet. */
     private fun coalesced(
-        key: String,
-        turn: String,
+        key: FlightKey,
         solver: SolverSettings,
         waiter: SolveWaiter,
         solve: () -> Solution,
@@ -141,7 +147,7 @@ class SolverClient(
             }!!
         // One at a time for a host, first come first served.
         created?.let { new ->
-            turns.compute(turn) { _, last ->
+            turns.compute(key.turn) { _, last ->
                 (last ?: CompletableFuture.completedFuture(Unit)).handleAsync({ _, _ -> run(key, new, solver, solve) }, worker)
             }
         }
@@ -150,7 +156,7 @@ class SolverClient(
 
     /** Runs [flight]'s solve now that its turn has come, unless every request for it has given up. */
     private fun run(
-        key: String,
+        key: FlightKey,
         flight: Flight,
         solver: SolverSettings,
         solve: () -> Solution,
