@@ -78,6 +78,8 @@ export const settingsQuery = (sourceId: string) =>
 export const cookiesQuery = (sourceId: string) =>
   queryOptions({
     queryKey: ["sources", sourceId, "cookies"],
+    // A cached list may name an old shared jar, so the actions wait for a fresh one.
+    refetchOnMount: "always",
     queryFn: async () => {
       const response = await unwrap(api.GET("/v1/admin/sources/{sourceId}/cookies", { params: path(sourceId) }));
       return { cookies: response.cookies ?? [], sharedCookieJar: response.sharedCookieJar ?? "" };

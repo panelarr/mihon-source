@@ -19,6 +19,7 @@ import type {
   SourceCookie,
   Store,
 } from "../api/types";
+import { headerPairs } from "../lib/cookies";
 import {
   failingSourceIds,
   fakeHash,
@@ -184,7 +185,7 @@ function inDomain(cookieDomain: string, domain: string): boolean {
 
 /**
  * A rough reader for the mock: Netscape lines, a JSON array, or `name=value; …` header text. It gives the
- * same skip reasons as the service but checks much less.
+ * same skip reasons as the service; only header text is checked as closely.
  */
 function parseCookieText(format: string, text: string): { cookies: MockCookie[]; skipped: SkippedCookie[] } {
   const cookies: MockCookie[] = [];
@@ -255,22 +256,15 @@ function parseCookieText(format: string, text: string): { cookies: MockCookie[];
     }
   } else {
     // Header text. The URL it was sent to is not checked here, so the cookies get the example domain.
-    for (const [i, part] of text.split(";").entries()) {
-      const entry = part.trim();
-      if (!entry) continue;
-      const equals = entry.indexOf("=");
-      if (equals <= 0) {
+    const byName = new Map<string, MockCookie>();
+    for (const [i, pair] of headerPairs(text).entries()) {
+      if (!pair) {
         skip(i + 1, "COOKIE_SKIP_REASON_INVALID");
         continue;
       }
-      cookies.push({
-        name: entry.slice(0, equals).trim(),
-        value: entry.slice(equals + 1),
-        domain: "example.com",
-        path: "/",
-        hostOnly: true,
-      });
+      byName.set(pair.name, { ...pair, domain: "example.com", path: "/", hostOnly: true });
     }
+    cookies.push(...byName.values());
   }
   return { cookies, skipped };
 }

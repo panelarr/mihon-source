@@ -8,6 +8,7 @@ import {
   cookieFlags,
   countOf,
   headerNames,
+  listNames,
   sharedJarSources,
   skipReasonLabel,
 } from "./cookies";
@@ -37,7 +38,7 @@ describe("cookie helpers", () => {
   it("reads the names a header would import, and counts entries without one", () => {
     expect(headerNames("session-example=made-up-1; theme=made-up-2; made-up-3")).toEqual({
       names: ["session-example", "theme"],
-      unnamed: 1,
+      unreadable: 1,
     });
   });
 
@@ -45,12 +46,25 @@ describe("cookie helpers", () => {
     expect(headerNames("session-example=made-up-secret").names.join(",")).not.toContain("made-up-secret");
   });
 
-  it("counts an entry whose name has a space or a colon as unnamed", () => {
-    expect(headerNames("Cookie: a=made-up-1")).toEqual({ names: [], unnamed: 1 });
+  // Each row is read the way the service reads it.
+  it.each([
+    ["a Cookie: prefix", "Cookie: a=1; b=2", ["a", "b"], 0],
+    ["a prefix in any case", "  cOOKIE:a=1", ["a"], 0],
+    ["a colon in a name", "ns:id=1", ["ns:id"], 0],
+    ["separators and non-ASCII in names", 'a,b=1; "q"=1; é=1; a b=1', [], 4],
+    ["a non-ASCII value", "a=é", [], 1],
+    ["lines without a semicolon", "a=1\nb=2", [], 1],
+    ["a name and value of 4096 characters", `a=${"v".repeat(4095)}`, ["a"], 0],
+    ["a name and value over the limit", `a=${"v".repeat(4096)}`, [], 1],
+    ["a repeated name", "a=1; a=2", ["a"], 0],
+    ["spaces, = in a value and a quoted value", ' a = x=y ; q="v" ', ["a", "q"], 0],
+    ["an empty name and a bare value", "=1; made-up", [], 2],
+  ])("splits %s like the service", (_, text, names, unreadable) => {
+    expect(headerNames(text)).toEqual({ names, unreadable });
   });
 
   it("ignores empty entries in header text", () => {
-    expect(headerNames(" ; ;a=made-up-1;")).toEqual({ names: ["a"], unnamed: 0 });
+    expect(headerNames(" ; ;a=made-up-1;")).toEqual({ names: ["a"], unreadable: 0 });
   });
 
   it("gives skip reasons and counts in words", () => {
@@ -63,10 +77,18 @@ describe("cookie helpers", () => {
   });
 });
 
+describe("listNames", () => {
+  it("lists ten names and counts the rest", () => {
+    const names = Array.from({ length: 13 }, (_, i) => `n${i + 1}`);
+    expect(listNames(names.slice(0, 10))).toBe("n1, n2, n3, n4, n5, n6, n7, n8, n9, n10");
+    expect(listNames(names)).toBe("n1, n2, n3, n4, n5, n6, n7, n8, n9, n10 and 3 more");
+  });
+});
+
 describe("sharedJarSources", () => {
   const sources: Source[] = [
     { id: "1", name: "Alpha Source" },
-    { id: "2", name: "Beta Source" },
+    { id: "2", name: "Beta Source", lang: "fr" },
     { id: "3", name: "Gamma Source" },
     { id: "4", name: "Delta Source" },
     { id: "5", name: "Epsilon Source" },
@@ -86,15 +108,15 @@ describe("sharedJarSources", () => {
 
   it("lists the other sources on the same jar, and counts pushed profiles it can't read", () => {
     expect(sharedJarSources({ jar: "jar-one", self: "1", sources, assignments, profiles })).toEqual({
-      names: ["Beta Source"],
-      unchecked: 1,
+      names: ["Beta Source (fr)"],
+      unchecked: ["Delta Source"],
     });
   });
 
   it("is empty for a source with its own jar", () => {
     expect(sharedJarSources({ jar: "", self: "1", sources, assignments, profiles })).toEqual({
       names: [],
-      unchecked: 0,
+      unchecked: [],
     });
   });
 });

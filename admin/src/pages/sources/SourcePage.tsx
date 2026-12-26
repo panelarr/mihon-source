@@ -164,7 +164,7 @@ export function SourcePage() {
         ) : null}
         {tab === "search" ? <SearchPanel sourceId={sourceId} /> : null}
         {tab === "settings" ? <SettingsPanel sourceId={sourceId} /> : null}
-        {tab === "cookies" ? <CookiesPanel sourceId={sourceId} /> : null}
+        {tab === "cookies" ? <CookiesPanel key={sourceId} sourceId={sourceId} /> : null}
       </section>
     </>
   );

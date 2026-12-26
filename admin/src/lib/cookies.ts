@@ -49,39 +49,78 @@ export function skipReasonLabel(reason: string | undefined): string {
 }
 
 export type HeaderPreview = {
-  /** The cookie names the text would import, in order. */
+  /** The cookie names the text would import, in order, each once. */
   names: string[];
-  /** Entries with no usable name, for example a bare value. They are not imported. */
-  unnamed: number;
+  /** Entries the service can't read as a cookie, for example a bare value. They are not imported. */
+  unreadable: number;
 };
 
-const validName = /^[^\s=:;]+$/;
+/** The most characters a cookie's name and value may have together. */
+const maxCookieChars = 4096;
+
+// What the service trims. String.prototype.trim differs: it also takes a byte order mark.
+const space = "[\\t-\\r\\x1c-\\x1f\\p{Zs}\\p{Zl}\\p{Zp}]";
+const outerSpace = new RegExp(`^${space}+|${space}+$`, "gu");
+const trim = (text: string) => text.replace(outerSpace, "");
+
+/** Printable ASCII, the only characters a request can carry. */
+const printable = /^[ -~]*$/;
+const nameSeparators = /[ ;,="]/;
+
+/**
+ * Splits a `Cookie` header the way the service does. An entry it would refuse is null, so
+ * the list keeps every entry's position. The rules mirror `CookieImport` in the service.
+ */
+export function headerPairs(text: string): ({ name: string; value: string } | null)[] {
+  return trim(text)
+    .replace(/^cookie:/i, "")
+    .split(";")
+    .filter((pair) => trim(pair))
+    .map((pair) => {
+      const equals = pair.indexOf("=");
+      if (equals < 0) return null;
+      const name = trim(pair.slice(0, equals));
+      const value = trim(pair.slice(equals + 1));
+      const valid =
+        name !== "" &&
+        printable.test(name) &&
+        !nameSeparators.test(name) &&
+        printable.test(value) &&
+        name.length + value.length <= maxCookieChars;
+      return valid ? { name, value } : null;
+    });
+}
 
 /**
  * The names a `name=value; name=value` header would import, read before anything is sent.
- * Values are never shown. An entry without a name is counted apart, so a bare secret pasted
- * by mistake shows up as an unnamed entry rather than as a name.
+ * Values are never shown. An entry that can't be read is only counted, so a bare secret
+ * pasted by mistake doesn't show up as a name.
  */
 export function headerNames(text: string): HeaderPreview {
-  const preview: HeaderPreview = { names: [], unnamed: 0 };
-  for (const part of text.split(";")) {
-    const entry = part.trim();
-    if (!entry) continue;
-    const equals = entry.indexOf("=");
-    const name = equals > 0 ? entry.slice(0, equals).trim() : "";
-    if (validName.test(name)) preview.names.push(name);
-    else preview.unnamed += 1;
-  }
-  return preview;
+  const pairs = headerPairs(text);
+  return {
+    names: [...new Set(pairs.flatMap((pair) => (pair ? [pair.name] : [])))],
+    unreadable: pairs.filter((pair) => !pair).length,
+  };
+}
+
+/** The most text one import takes, in bytes. The service refuses more. */
+export const maxImportBytes = 1024 * 1024;
+
+const maxListed = 10;
+
+/** "a, b, c", with everything past the tenth name as "and N more". */
+export function listNames(names: string[]): string {
+  const listed = names.slice(0, maxListed).join(", ");
+  return names.length > maxListed ? `${listed} and ${names.length - maxListed} more` : listed;
 }
 
 export type SharedJar = {
   /** The other installed sources whose profile uses this jar. */
   names: string[];
   /** Sources on a profile a host pushed. The service doesn't list that profile's jar, so they can't be checked. */
-  unchecked: number;
+  unchecked: string[];
 };
-
 /** The other sources on `jar`, from the profiles and the assignments. */
 export function sharedJarSources(options: {
   jar: string;
@@ -91,7 +130,7 @@ export function sharedJarSources(options: {
   profiles: NetworkProfile[];
 }): SharedJar {
   const { jar, self, sources, assignments, profiles } = options;
-  const result: SharedJar = { names: [], unchecked: 0 };
+  const result: SharedJar = { names: [], unchecked: [] };
   if (!jar) return result;
   const jarOf = new Map(profiles.map((profile) => [profile.id ?? "", profile.sharedCookieJar ?? ""]));
   const assignmentOf = new Map(assignments.map((assignment) => [assignment.sourceId ?? "", assignment]));
@@ -99,8 +138,10 @@ export function sharedJarSources(options: {
     const id = source.id ?? "";
     if (!id || id === self) continue;
     const assignment = assignmentOf.get(id);
-    if (assignment?.effective === "PROFILE_ORIGIN_PUSHED") result.unchecked += 1;
-    else if (jarOf.get(assignment?.effectiveProfileId ?? "") === jar) result.names.push(source.name || id);
+    // Languages of one source share its name, so the language tells them apart.
+    const name = source.lang ? `${source.name || id} (${source.lang})` : source.name || id;
+    if (assignment?.effective === "PROFILE_ORIGIN_PUSHED") result.unchecked.push(name);
+    else if (jarOf.get(assignment?.effectiveProfileId ?? "") === jar) result.names.push(name);
   }
   return result;
 }

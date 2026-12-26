@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useId, useState } from "react";
+import { type ChangeEvent, type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { api, unwrap } from "../../api/client";
 import { errorMessage } from "../../api/errors";
 import type { ImportSourceCookiesResponse, SourceCookie } from "../../api/types";
@@ -15,16 +15,21 @@ import {
   cookieFormats,
   countOf,
   headerNames,
+  listNames,
+  maxImportBytes,
   type SharedJar,
   sharedJarSources,
   skipReasonLabel,
 } from "../../lib/cookies";
 import { assignmentsQuery, cookiesQuery, profilesQuery, sourcesQuery } from "./queries";
 
-/** The shared jar a source uses and the other sources on it. `check` is null until they are known. */
-type SharedState = { jar: string; check: SharedJar | null; error: unknown };
+/**
+ * The shared jar a source uses and the other sources on it. `lookup` says whether the cookie
+ * list, which names the jar, has answered. `check` is null until the other sources are known.
+ */
+type SharedState = { jar: string; lookup: "loading" | "failed" | "done"; check: SharedJar | null; error: unknown };
 
-function useSharedJar(sourceId: string, jar: string): SharedState {
+function useSharedJar(sourceId: string, jar: string, lookup: SharedState["lookup"]): SharedState {
   const sources = useQuery(sourcesQuery());
   const profiles = useQuery(profilesQuery());
   const assignments = useQuery(assignmentsQuery());
@@ -38,31 +43,51 @@ function useSharedJar(sourceId: string, jar: string): SharedState {
           profiles: profiles.data.profiles,
         })
       : null;
-  return { jar, check, error: jar ? (sources.error ?? profiles.error ?? assignments.error) : null };
+  return { jar, lookup, check, error: jar ? (sources.error ?? profiles.error ?? assignments.error) : null };
 }
 
 function sharedSentence({ check, error }: SharedState): string {
   if (error) return `The other sources on this jar couldn't be checked: ${errorMessage(error)}.`;
   if (!check) return "Checking which other sources use this jar…";
-  const others = check.names.length
-    ? `Also used by ${check.names.join(", ")}.`
-    : "No other installed source uses this jar.";
-  if (!check.unchecked) return others;
-  const sources = check.unchecked === 1 ? "source uses" : "sources use";
-  return `${others} ${check.unchecked} ${sources} a profile a host pushed: whether they share this jar can't be checked.`;
+  const sentences: string[] = [];
+  if (check.names.length) sentences.push(`Also used by ${listNames(check.names)}.`);
+  else if (!check.unchecked.length) sentences.push("No other installed source uses this jar.");
+  if (check.unchecked.length) {
+    const [these, shares] =
+      check.unchecked.length === 1 ? ["This source gets its", "it shares"] : ["These sources get their", "they share"];
+    sentences.push(
+      `${these} network settings from a connected server, so this page can't tell whether ${shares} the jar: ${listNames(check.unchecked)}.`,
+    );
+  }
+  return sentences.join(" ");
 }
 
-/** Names the other sources on a shared jar. `effect` says what the action does to them. */
+/** Names the other sources on a shared jar, or says that it isn't known whether it is shared. */
 function SharedJarNote({ shared, effect }: { shared: SharedState; effect: string }) {
-  if (!shared.jar) return null;
+  if (shared.jar) {
+    return (
+      <div className="notice" role="note">
+        <p>
+          The cookie jar <Mono>{shared.jar}</Mono> is shared. {effect}
+        </p>
+        <p>{sharedSentence(shared)}</p>
+      </div>
+    );
+  }
+  if (shared.lookup === "done") return null;
   return (
-    <div className="notice" role="note">
-      <p>
-        The cookie jar <Mono>{shared.jar}</Mono> is shared. {effect}
-      </p>
-      <p>{sharedSentence(shared)}</p>
-    </div>
+    <p className="notice" role="note">
+      {shared.lookup === "loading"
+        ? "Checking whether this source's cookie jar is shared…"
+        : "The cookie list couldn't be loaded, so it couldn't be checked whether this source's cookie jar is shared. If it is, this affects other sources too."}
+    </p>
   );
+}
+
+/** What an import did, in one line. */
+function importSummary(result: ImportSourceCookiesResponse): string {
+  const skipped = (result.skippedCounts ?? []).reduce((sum, count) => sum + (count.count ?? 0), 0);
+  return `Imported ${countOf(result.imported ?? 0, "cookie")}.${skipped ? ` Skipped ${skipped}.` : ""}`;
 }
 
 /** The source's cookies without their values, with the actions to import and clear them. */
@@ -70,9 +95,12 @@ export function CookiesPanel({ sourceId }: { sourceId: string }) {
   const queryClient = useQueryClient();
   const list = useQuery(cookiesQuery(sourceId));
   const cookies = list.data?.cookies ?? [];
-  const shared = useSharedJar(sourceId, list.data?.sharedCookieJar ?? "");
+  const lookup = list.isError ? "failed" : list.isFetchedAfterMount ? "done" : "loading";
+  const shared = useSharedJar(sourceId, list.data?.sharedCookieJar ?? "", lookup);
   const [dialog, setDialog] = useState<"import" | "clear" | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // An import whose dialog was closed before it failed.
+  const [importError, setImportError] = useState<unknown>(null);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["sources", sourceId] });
 
@@ -84,15 +112,19 @@ export function CookiesPanel({ sourceId }: { sourceId: string }) {
         }),
       ),
     onSuccess: (response, domain) => {
-      setDialog(null);
-      setNotice(`Removed ${countOf(response.removed ?? 0, "cookie")}${domain ? ` for ${domain}` : ""}.`);
+      // Another dialog may be open by now, with text in it.
+      setDialog((current) => (current === "clear" ? null : current));
+      const where = response.sharedCookieJar ? ` from the shared jar ${response.sharedCookieJar}` : "";
+      setNotice(`Removed ${countOf(response.removed ?? 0, "cookie")}${domain ? ` for ${domain}` : ""}${where}.`);
       refresh();
     },
   });
 
   const openDialog = (next: "import" | "clear") => {
     setNotice(null);
-    clear.reset();
+    setImportError(null);
+    // Resetting a running clear would lose its error.
+    if (!clear.isPending) clear.reset();
     setDialog(next);
   };
 
@@ -111,12 +143,14 @@ export function CookiesPanel({ sourceId }: { sourceId: string }) {
           Clear cookies
         </button>
       </div>
-      {shared.jar ? <SharedJarNote shared={shared} effect="Changes here reach them too." /> : null}
+      {shared.jar ? <SharedJarNote shared={shared} effect="Changes here reach every source that uses it." /> : null}
       {notice ? (
         <p className="success" role="status">
           {notice}
         </p>
       ) : null}
+      <ErrorBox error={importError} title="Import cookies" />
+      <ErrorBox error={dialog === "clear" ? null : clear.error} title="Clear cookies" />
 
       {list.isPending ? <Loading label="Loading cookies…" /> : null}
       {list.isError ? <ErrorBox error={list.error} title="Cookies" onRetry={() => list.refetch()} /> : null}
@@ -149,7 +183,17 @@ export function CookiesPanel({ sourceId }: { sourceId: string }) {
       ) : null}
 
       {dialog === "import" ? (
-        <ImportDialog sourceId={sourceId} shared={shared} onImported={refresh} onClose={() => setDialog(null)} />
+        <ImportDialog
+          sourceId={sourceId}
+          shared={shared}
+          onImported={refresh}
+          onClose={() => setDialog(null)}
+          onLateResult={(result) => {
+            const jar = result.sharedCookieJar ? ` They went into the shared jar ${result.sharedCookieJar}.` : "";
+            setNotice(`${importSummary(result)}${jar}`);
+          }}
+          onLateError={setImportError}
+        />
       ) : null}
       {dialog === "clear" ? (
         <ClearDialog
@@ -159,7 +203,8 @@ export function CookiesPanel({ sourceId }: { sourceId: string }) {
           error={clear.error}
           onConfirm={(domain) => clear.mutate(domain)}
           onClose={() => {
-            clear.reset();
+            // A running clear reports on the page when it ends.
+            if (!clear.isPending) clear.reset();
             setDialog(null);
           }}
         />
@@ -170,24 +215,34 @@ export function CookiesPanel({ sourceId }: { sourceId: string }) {
 
 /**
  * Paste cookies in one of the formats. The text is a login secret: it is sent once as a request body
- * (never in the URL, storage or a query cache), emptied after a successful import and when the dialog closes.
+ * (never in the URL, browser storage or a query cache), emptied after a successful import and when the dialog
+ * closes. A chosen file is read here in the browser into the same field.
  * This is a plain request rather than a mutation, because a mutation keeps its variables in the cache.
+ * If the dialog is closed while the request runs, the outcome goes to `onLateResult` or `onLateError`.
  */
 function ImportDialog({
   sourceId,
   shared,
   onImported,
   onClose,
+  onLateResult,
+  onLateError,
 }: {
   sourceId: string;
   shared: SharedState;
   onImported: () => void;
   onClose: () => void;
+  onLateResult: (result: ImportSourceCookiesResponse) => void;
+  onLateError: (error: unknown) => void;
 }) {
   const formatId = useId();
   const textId = useId();
   const urlId = useId();
   const hintId = useId();
+  const fileId = useId();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const closed = useRef(false);
+  const [fileError, setFileError] = useState<string | null>(null);
   const [format, setFormat] = useState<CookieFormat>("COOKIE_FORMAT_NETSCAPE");
   const [text, setText] = useState("");
   const [url, setUrl] = useState("");
@@ -197,7 +252,33 @@ function ImportDialog({
   const isHeader = format === "COOKIE_FORMAT_HEADER";
   const preview = isHeader && text.trim() ? headerNames(text) : null;
 
+  // The chosen file's name goes with its text.
+  useEffect(() => {
+    if (!text && fileRef.current) fileRef.current.value = "";
+  }, [text]);
+
+  const readFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    setFileError(null);
+    setError(null);
+    setResult(null);
+    if (file.size > maxImportBytes) {
+      input.value = "";
+      setFileError("That file is larger than 1 MiB, so it wasn't read. Export the cookies of this source's site only.");
+      return;
+    }
+    try {
+      setText(await file.text());
+    } catch {
+      input.value = "";
+      setFileError("That file couldn't be read.");
+    }
+  };
+
   const close = () => {
+    closed.current = true;
     setText("");
     setUrl("");
     onClose();
@@ -205,7 +286,7 @@ function ImportDialog({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (pending || !text.trim()) return;
+    if (pending || !text.trim() || shared.lookup === "loading") return;
     setPending(true);
     setError(null);
     setResult(null);
@@ -219,8 +300,10 @@ function ImportDialog({
       setResult(response);
       setText("");
       onImported();
+      if (closed.current) onLateResult(response);
     } catch (cause) {
       setError(cause);
+      if (closed.current) onLateError(cause);
     } finally {
       setPending(false);
     }
@@ -284,30 +367,42 @@ function ImportDialog({
             onChange={(event) => setText(event.target.value)}
           />
           <span className="field-hint" id={hintId}>
-            Sent once, then emptied after a successful import. It is never stored or shown again.
+            The service stores these cookies and never shows their values again. This field is emptied after a
+            successful import.
           </span>
+        </div>
+        <div className="field">
+          <label className="field-label" htmlFor={fileId}>
+            Or read them from a file (up to 1 MiB)
+          </label>
+          <input id={fileId} ref={fileRef} type="file" disabled={pending} onChange={readFile} />
+          {fileError ? (
+            <span className="error-box" role="alert">
+              {fileError}
+            </span>
+          ) : null}
         </div>
         {preview ? (
           <div className="header-preview" aria-live="polite">
             <p>Names to import: {preview.names.length ? <Mono>{preview.names.join(", ")}</Mono> : "none"}</p>
-            {preview.unnamed ? (
+            {preview.unreadable ? (
               <p className="notice">
-                {countOf(preview.unnamed, "entry", "entries")} {preview.unnamed === 1 ? "has" : "have"} no cookie name,
-                so {preview.unnamed === 1 ? "it won't" : "they won't"} be imported. A bare value is not a name: check
-                the text.
+                {countOf(preview.unreadable, "entry", "entries")} can't be read as a cookie, so{" "}
+                {preview.unreadable === 1 ? "it won't" : "they won't"} be imported. Check the text: each entry needs the
+                form name=value, with a semicolon between entries.
               </p>
             ) : null}
           </div>
         ) : null}
-        {shared.jar ? <SharedJarNote shared={shared} effect="Imported cookies reach them too." /> : null}
+        <SharedJarNote shared={shared} effect="Imported cookies reach every source that uses it." />
         <ErrorBox error={error} />
         {result ? <ImportResult result={result} /> : null}
         <div className="actions">
-          <button type="submit" className="primary" disabled={pending || !text.trim()}>
+          <button type="submit" className="primary" disabled={pending || !text.trim() || shared.lookup === "loading"}>
             {pending ? "Importing…" : "Import"}
           </button>
           <button type="button" onClick={close}>
-            Cancel
+            {result && !text ? "Close" : "Cancel"}
           </button>
         </div>
       </form>
@@ -318,12 +413,14 @@ function ImportDialog({
 /** How many cookies were imported and why others were skipped. Only counts and names, never values. */
 function ImportResult({ result }: { result: ImportSourceCookiesResponse }) {
   const counts = (result.skippedCounts ?? []).filter((count) => (count.count ?? 0) > 0);
-  const skipped = counts.reduce((sum, count) => sum + (count.count ?? 0), 0);
   return (
     <div className="import-result" role="status">
-      <p>
-        Imported {countOf(result.imported ?? 0, "cookie")}.{skipped ? ` Skipped ${skipped}.` : ""}
-      </p>
+      <p>{importSummary(result)}</p>
+      {result.sharedCookieJar ? (
+        <p className="small">
+          The shared jar <Mono>{result.sharedCookieJar}</Mono> took them, so every source that uses it gets them.
+        </p>
+      ) : null}
       {counts.length ? (
         <ul className="small">
           {counts.map((count) => (
@@ -378,6 +475,7 @@ function ClearDialog({
       title="Clear this source's cookies"
       confirmLabel={domain ? `Clear cookies for ${domain}` : "Clear all cookies"}
       pending={pending}
+      disabled={shared.lookup === "loading"}
       error={error}
       onConfirm={() => onConfirm(domain)}
       onClose={onClose}
@@ -398,7 +496,7 @@ function ClearDialog({
       <p className="notice">
         This can't be undone. Requests and WebViews already running can't bring the cookies back.
       </p>
-      <SharedJarNote shared={shared} effect="Clearing here removes them for those sources too." />
+      <SharedJarNote shared={shared} effect="Clearing here removes them for every source that uses it." />
     </ConfirmDialog>
   );
 }
