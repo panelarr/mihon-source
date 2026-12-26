@@ -61,6 +61,10 @@ object AndroidHost {
     @Volatile
     var webViewProvider: WebViewProvider? = null
 
+    /** Told when a WebView is refused for lack of a [webViewProvider]. */
+    @Volatile
+    var webViewRefusals: WebViewRefusals? = null
+
     /** Told when a preferences file couldn't be read and was set aside as `keptAs`, so the host can log it. */
     @Volatile
     var damagedPreferencesListener: ((file: Path, keptAs: Path) -> Unit)? = null
@@ -128,6 +132,14 @@ object AndroidHost {
 
     private const val HASH_BYTES = 4
     private const val MAX_NAME = 100
+}
+
+/**
+ * Told when a source's code asks for a WebView while there's none to give. Called on the
+ * thread that asked; `sourceId` is null when that thread doesn't know its source.
+ */
+fun interface WebViewRefusals {
+    fun refused(sourceId: Long?)
 }
 
 /** Finds the source the calling code belongs to, by other means than its thread. */

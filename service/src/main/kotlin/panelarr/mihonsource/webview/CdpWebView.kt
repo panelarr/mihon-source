@@ -54,7 +54,11 @@ class CdpWebViewProvider(
     private val config: WebViewConfig,
     private val sources: WebViewSources? = null,
     /** When each source's WebViews last found the browser unreachable. */
-    val outages: WebViewOutages = WebViewOutages(),
+    val outages: WebViewNotes = WebViewNotes(),
+    /** When each source's WebViews were last refused because their source couldn't be told. */
+    val refusals: WebViewNotes = WebViewNotes(),
+    /** The sources the calling code may be working for, when it can't be told which. */
+    private val candidates: () -> List<Long> = { emptyList() },
 ) : WebViewProvider {
     private val ids = AtomicLong()
 
@@ -67,7 +71,10 @@ class CdpWebViewProvider(
             config.loadTimeout,
             source = source,
             unidentified = sources != null && source == null,
+            // Asked here: this is the extension's thread, whose stack names the extension.
+            mayBelongTo = if (sources != null && source == null) candidates() else emptyList(),
             outages = outages,
+            refusals = refusals,
         )
     }
 }
@@ -116,7 +123,10 @@ internal class CdpWebView(
     private val source: Owner? = null,
     /** Whether the view belongs to some source, but nobody can tell which. */
     private val unidentified: Boolean = false,
-    private val outages: WebViewOutages? = null,
+    private val outages: WebViewNotes? = null,
+    /** The sources an [unidentified] view may work for: its refusal is noted for each. */
+    private val mayBelongTo: List<Long> = emptyList(),
+    private val refusals: WebViewNotes? = null,
 ) : WebViewEngine {
     /** The source a view works for, and where its settings come from. */
     class Owner(
@@ -355,7 +365,7 @@ internal class CdpWebView(
         )
     }
 
-    /** Why a command failed, for the extension; an unreachable browser is noted for the source's call. */
+    /** Why a command failed, for the extension; what the source's call should report is noted for it. */
     private fun reason(e: WebViewException): String =
         when (e) {
             is WebViewUnavailableException -> {
@@ -365,6 +375,7 @@ internal class CdpWebView(
             }
 
             is WebViewSettingsException -> {
+                mayBelongTo.forEach { refusals?.record(it, e.message.orEmpty()) }
                 e.message.orEmpty()
             }
 

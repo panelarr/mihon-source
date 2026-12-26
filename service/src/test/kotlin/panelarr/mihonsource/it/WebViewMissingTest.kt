@@ -2,6 +2,10 @@
 
 package panelarr.mihonsource.it
 
+import com.google.rpc.ErrorInfo
+import io.grpc.Status
+import io.grpc.StatusException
+import io.grpc.protobuf.StatusProto
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
@@ -18,11 +22,14 @@ import panelarr.mihonsource.fixtures.TestExtensions
 import panelarr.mihonsource.fixtures.TestSigningKey
 import panelarr.mihonsource.mihon.SourceProber
 import panelarr.source.v1.listSourcesRequest
+import panelarr.source.v1.popularRequest
+import panelarr.source.v1.searchRequest
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -67,6 +74,52 @@ class WebViewMissingTest {
         assertContains(step.message, "MIHON_WEBVIEW_URL")
         // Nothing reached the site: without a browser the page is never loaded.
         assertEquals(0, site.requests.size)
+    }
+
+    @Test
+    fun `a call that needs a WebView fails for good, though the extension wraps the refusal`() {
+        service.install(TestExtensions.webview)
+        val id = runBlocking { service.sources.listSources(listSourcesRequest {}) }.sourcesList.single().id
+        val error =
+            assertFailsWith<StatusException> {
+                runBlocking {
+                    service.sources.popular(
+                        popularRequest {
+                            sourceId = id
+                            page = 1
+                        },
+                    )
+                }
+            }
+        assertEquals(Status.Code.UNIMPLEMENTED, error.status.code)
+        val info =
+            StatusProto
+                .fromThrowable(error)!!
+                .detailsList
+                .single { it.`is`(ErrorInfo::class.java) }
+                .unpack(ErrorInfo::class.java)
+        assertEquals("UNSUPPORTED", info.reason)
+        assertContains(error.status.description.orEmpty(), "MIHON_WEBVIEW_URL")
+    }
+
+    @Test
+    fun `a WebView built from a thread of the extension's own fails for good too`() {
+        service.install(TestExtensions.webview)
+        val id = runBlocking { service.sources.listSources(listSourcesRequest {}) }.sourcesList.single().id
+        val error =
+            assertFailsWith<StatusException> {
+                runBlocking {
+                    service.sources.search(
+                        searchRequest {
+                            sourceId = id
+                            page = 1
+                            query = "own thread"
+                        },
+                    )
+                }
+            }
+        assertEquals(Status.Code.UNIMPLEMENTED, error.status.code)
+        assertContains(error.status.description.orEmpty(), "MIHON_WEBVIEW_URL")
     }
 
     @Test
