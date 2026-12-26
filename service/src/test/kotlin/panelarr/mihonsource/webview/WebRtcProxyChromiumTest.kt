@@ -33,7 +33,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
@@ -48,23 +47,28 @@ class WebRtcProxyChromiumTest {
     fun `with the flag, a page's WebRTC sends no UDP past its source's proxy`(
         @TempDir dir: Path,
     ) {
-        assertEquals(0, stunPackets(dir, listOf(PROXY_ONLY_UDP)))
+        assertEquals(0, stunPackets(dir, listOf(PROXY_ONLY_UDP), stopOnPacket = false))
     }
 
     @Test
     fun `without the flag, a page's WebRTC reaches the STUN socket directly`(
         @TempDir dir: Path,
     ) {
-        assertTrue(stunPackets(dir, emptyList()) >= 1, "the probe must see WebRTC's packets without the flag")
+        assertTrue(
+            stunPackets(dir, emptyList(), stopOnPacket = true) >= 1,
+            "the probe must see WebRTC's packets without the flag",
+        )
     }
 
     /**
      * Runs the probe page in a source's proxied context, on a browser started with [flags], and returns
-     * how many packets the STUN socket got.
+     * how many packets the STUN socket got. With [stopOnPacket], it stops waiting for the page as soon
+     * as the first packet has arrived.
      */
     private fun stunPackets(
         dir: Path,
         flags: List<String>,
+        stopOnPacket: Boolean,
     ): Int {
         val received = AtomicInteger()
         DatagramSocket(0).use { stun ->
@@ -93,9 +97,9 @@ class WebRtcProxyChromiumTest {
                             )
                         AndroidHost.webViewProvider = CdpWebViewProvider(browser, config, ::sourceSettings)
                         val view = load("http://probe.test/page")
-                        awaitProbe(view)
+                        awaitProbe(view, received, stopOnPacket)
                         // Let a packet that is still on its way land before counting.
-                        Thread.sleep(LATE_PACKET_MILLIS)
+                        if (!stopOnPacket) Thread.sleep(LATE_PACKET_MILLIS)
                     } finally {
                         views.forEach { view -> Handler(Looper.getMainLooper()).post { view.destroy() } }
                         views.clear()
@@ -132,15 +136,21 @@ class WebRtcProxyChromiumTest {
         return view
     }
 
-    /** Waits until the probe page has its answer: the gathering finished, or the page gave up. */
-    private fun awaitProbe(view: WebView) {
+    /**
+     * Waits until the probe page has gathered its candidates. A page that failed, or gave up with
+     * "timeout", fails the test. With [stopOnPacket], returns as soon as the STUN socket has a packet.
+     */
+    private fun awaitProbe(
+        view: WebView,
+        received: AtomicInteger,
+        stopOnPacket: Boolean,
+    ) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(LOAD_SECONDS)
         while (true) {
+            if (stopOnPacket && received.get() > 0) return
             val title = evaluate(view, "document.title")
-            if (title != "\"probing\"") {
-                assertFalse(title.startsWith("\"failed"), "the probe page couldn't run WebRTC: $title")
-                return
-            }
+            if (title == "\"gathered\"") return
+            if (title != "\"probing\"") fail("the probe page didn't gather candidates: $title")
             if (System.nanoTime() > deadline) fail("the probe page never finished")
             Thread.sleep(250)
         }
