@@ -17,9 +17,13 @@ import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /** What a solver returned: clearance cookies, the user agent they're bound to, and the page. */
 data class Solution(
+    /** The URL the solver was asked for: [html] answers no other. [url] may differ after a redirect. */
+    val requestedUrl: String,
     val url: String,
     val status: Int,
     val userAgent: String?,
@@ -47,7 +51,9 @@ class SolverException(
 /**
  * Talks to FlareSolverr-compatible solvers (FlareSolverr, Byparr). Solves for the same
  * solver and host are coalesced: while one is running, other requests wait for its
- * result instead of starting their own.
+ * result instead of starting their own. The clearance in that result serves them all, the
+ * page doesn't: it is one URL's, so [solvePage] gets another URL's. A solver is only ever
+ * asked once at a time for a host.
  */
 class SolverClient(
     private val http: OkHttpClient,
@@ -56,30 +62,66 @@ class SolverClient(
     private val log = LoggerFactory.getLogger(SolverClient::class.java)
     private val json = Json { ignoreUnknownKeys = true }
     private val inFlight = ConcurrentHashMap<String, CompletableFuture<Solution>>()
+    private val turns = ConcurrentHashMap<String, ReentrantLock>()
 
+    /** A solution with a clearance for [host]; its page may be for another URL than [url]. */
     fun solve(
         solver: SolverSettings,
         url: String,
         host: String,
         proxy: EffectiveProfile.Proxy?,
     ): Solution {
-        val key = "${solver.id}|${solver.url}|$host"
+        val key = hostKey(solver, host)
+        return coalesced(key) { inTurn(key, solver) { request(solver, url, proxy) } }
+    }
+
+    /** A solution whose page is [url]'s. Requests for the same URL share it. */
+    fun solvePage(
+        solver: SolverSettings,
+        url: String,
+        host: String,
+        proxy: EffectiveProfile.Proxy?,
+    ): Solution {
+        val key = hostKey(solver, host)
+        return coalesced("$key|$url") { inTurn(key, solver) { request(solver, url, proxy) } }
+    }
+
+    private fun hostKey(
+        solver: SolverSettings,
+        host: String,
+    ) = "${solver.id}|${solver.url}|$host"
+
+    private fun coalesced(
+        key: String,
+        solve: () -> Solution,
+    ): Solution {
         val mine = CompletableFuture<Solution>()
         val running = inFlight.putIfAbsent(key, mine)
         if (running != null) return await(running)
         try {
-            mine.complete(request(solver, url, proxy))
-            metrics?.solve(solver.id, "ok")
+            mine.complete(solve())
         } catch (
             @Suppress("TooGenericExceptionCaught") e: Exception,
         ) {
-            metrics?.solve(solver.id, "error")
             mine.completeExceptionally(e)
         } finally {
             inFlight.remove(key, mine)
         }
         return await(mine)
     }
+
+    /** Runs [solve] when its turn comes: one at a time for [key], first come first served. */
+    private fun inTurn(
+        key: String,
+        solver: SolverSettings,
+        solve: () -> Solution,
+    ): Solution =
+        turns.computeIfAbsent(key) { ReentrantLock(true) }.withLock {
+            runCatching(solve)
+                .onSuccess { metrics?.solve(solver.id, "ok") }
+                .onFailure { metrics?.solve(solver.id, "error") }
+                .getOrThrow()
+        }
 
     @Suppress("SwallowedException") // The cause is unwrapped and rethrown.
     private fun await(future: CompletableFuture<Solution>): Solution =
@@ -137,6 +179,7 @@ class SolverClient(
             }
             val s = parsed.solution
             return Solution(
+                requestedUrl = url,
                 url = s.url ?: url,
                 status = s.status ?: 0,
                 userAgent = s.userAgent,

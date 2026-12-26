@@ -7,6 +7,9 @@ import com.google.protobuf.Value
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -295,6 +298,63 @@ class NetworkProfilesTest {
                 }
             assertEquals(3, pages.size)
             assertEquals(1, solves.get())
+        } finally {
+            solverServer.close()
+        }
+    }
+
+    @Test
+    fun `JSON from the solver's page reaches the extension as plain JSON`() {
+        // What FlareSolverr's browser hands back for a JSON answer: its text viewer around the body.
+        val json = """{"items":[{"id":"solved-1","title":"Ünïcode <b> & more"}],"hasNext":false}"""
+        val page =
+            """<html><head><meta name="color-scheme" content="light dark"><meta charset="utf-8"></head><body><pre>""" +
+                json.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") +
+                """</pre><div class="json-formatter-container"></div></body></html>"""
+        val solverServer = MockWebServer()
+        solverServer.enqueue(
+            MockResponse
+                .Builder()
+                .addHeader("Content-Type", "application/json")
+                .body(
+                    buildJsonObject {
+                        put("status", "ok")
+                        putJsonObject("solution") {
+                            put("status", 200)
+                            put("response", page)
+                        }
+                    }.toString(),
+                ).build(),
+        )
+        solverServer.start()
+        try {
+            // The site keeps challenging, clearance cookies or not, so only the solver's page is left.
+            proxyA.override = {
+                MockResponse
+                    .Builder()
+                    .code(403)
+                    .addHeader("cf-mitigated", "challenge")
+                    .body("challenge")
+                    .build()
+            }
+            runBlocking {
+                service.integrations.putSolver(
+                    putSolverRequest {
+                        solver =
+                            solver {
+                                id = "fs"
+                                name = "Solver"
+                                type = SolverType.SOLVER_TYPE_FLARESOLVERR
+                                url = solverServer.url("/").toString()
+                                asResponseFallback = true
+                            }
+                    },
+                )
+            }
+            putProfile("a", proxyA.baseUrl, solverId = "fs")
+            assign(en, "a")
+
+            assertEquals("Ünïcode <b> & more", popular(en).seriesList.single().title)
         } finally {
             solverServer.close()
         }
