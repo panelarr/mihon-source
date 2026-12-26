@@ -15,6 +15,7 @@ import io.grpc.StatusException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.SerializationException
 import okhttp3.internal.http2.ConnectionShutdownException
 import okhttp3.internal.http2.ErrorCode
 import okhttp3.internal.http2.StreamResetException
@@ -153,6 +154,24 @@ class MihonSourcesTest {
         assertEquals(Status.Code.INVALID_ARGUMENT, invalid.status.code)
         // A parse failure is what a missing WebView result turns into.
         assertEquals("UNSUPPORTED", SourceErrors.outcome(failure(NumberFormatException("empty"), sources)))
+    }
+
+    @Test
+    fun `an answer that can't be read is SOURCE_DOWN, also as a cause, unless a WebView was refused`() {
+        val broken = SerializationException("unexpected token in <html>")
+        for (error in listOf(
+            broken,
+            IllegalArgumentException("bad page", broken),
+            RuntimeException("failed", SerializationException("unreadable", IllegalStateException())),
+        )) {
+            val status = failure(error)
+            assertEquals("SOURCE_DOWN", SourceErrors.outcome(status), error.toString())
+            assertEquals("the source sent an answer that couldn't be read", status.status.description)
+        }
+        // A missing WebView result is often what couldn't be read.
+        val sources = sources()
+        sources.first.webViewRefusal = { _, _ -> "no WebView here" }
+        assertEquals("UNSUPPORTED", SourceErrors.outcome(failure(broken, sources)))
     }
 
     @Test

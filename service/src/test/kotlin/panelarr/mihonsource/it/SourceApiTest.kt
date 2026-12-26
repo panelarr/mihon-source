@@ -589,6 +589,28 @@ class SourceApiTest {
             site.override = { null }
         }
 
+        // A block or maintenance page sent as a success, where the extension expects JSON.
+        val page = "<html><body>Down for maintenance</body></html>"
+        site.override = { request ->
+            if (request.url.encodedPath == "/api/popular") {
+                MockResponse
+                    .Builder()
+                    .code(200)
+                    .body(page)
+                    .build()
+            } else {
+                null
+            }
+        }
+        try {
+            val unreadable = assertFailsWith<StatusException> { runBlocking { api.popular(popularRequest { sourceId = en }) } }
+            assertEquals(Status.Code.UNAVAILABLE, unreadable.status.code)
+            assertEquals("SOURCE_DOWN", reason(unreadable))
+            assertEquals("the source sent an answer that couldn't be read", unreadable.status.description)
+        } finally {
+            site.override = { null }
+        }
+
         site.override = { request -> if (request.url.encodedPath == "/api/popular") MockResponse.Builder().code(405).build() else null }
         try {
             val refused = assertFailsWith<StatusException> { runBlocking { api.popular(popularRequest { sourceId = en }) } }

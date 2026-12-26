@@ -12,6 +12,7 @@ import io.grpc.StatusException
 import io.grpc.protobuf.StatusProto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.serialization.SerializationException
 import okhttp3.internal.http2.ConnectionShutdownException
 import okhttp3.internal.http2.StreamResetException
 import org.slf4j.LoggerFactory
@@ -69,6 +70,12 @@ object SourceErrors {
 
             cause is UnknownHostException || cause is IOException -> {
                 status(Code.UNAVAILABLE, "SOURCE_DOWN", "couldn't reach the source: ${cause.message}")
+            }
+
+            // A SerializationException is an IllegalArgumentException, but it's the source's
+            // answer that couldn't be read, not the caller's request.
+            unreadable(error) -> {
+                status(Code.UNAVAILABLE, "SOURCE_DOWN", "the source sent an answer that couldn't be read")
             }
 
             cause is IllegalArgumentException -> {
@@ -192,6 +199,9 @@ object SourceErrors {
         }
         return StatusProto.toStatusException(builder.build())
     }
+
+    private fun unreadable(error: Throwable): Boolean =
+        generateSequence(error) { current -> current.cause?.takeIf { it !== current } }.any { it is SerializationException }
 
     private fun rootCause(error: Throwable): Throwable {
         var current = error
