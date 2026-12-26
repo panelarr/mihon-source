@@ -4,6 +4,7 @@ package panelarr.mihonsource.network
 
 import eu.kanade.tachiyomi.network.NetworkHelper
 import okhttp3.Authenticator
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -16,12 +17,15 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.AsyncTimeout
 import panelarr.mihonsource.compat.SourceCaller
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.InetSocketAddress
 import java.net.ProxySelector
 import java.net.SocketAddress
 import java.net.URI
+import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
@@ -182,8 +186,23 @@ class SourceNetwork(
                         TimeUnit.MILLISECONDS,
                     ).withWriteTimeout(it.toMillis().toInt(), TimeUnit.MILLISECONDS)
         }
-        profile.callTimeout?.let { chain.call().timeout().timeout(it.toMillis(), TimeUnit.MILLISECONDS) }
+        profile.callTimeout?.let { restartCallTimeout(chain.call(), it) }
         return next.proceed(chain.request())
+    }
+
+    /**
+     * OkHttp starts a call's timer before any interceptor runs, and setting a new duration
+     * leaves a running timer as it is, so the timer is started again. It still covers the
+     * reading of the body.
+     */
+    private fun restartCallTimeout(
+        call: Call,
+        timeout: Duration,
+    ) {
+        val timer = call.timeout() as AsyncTimeout
+        if (timer.exit()) throw InterruptedIOException("timeout")
+        timer.timeout(timeout.toMillis(), TimeUnit.MILLISECONDS)
+        timer.enter()
     }
 
     private fun headers(chain: Interceptor.Chain): Response {
@@ -247,7 +266,8 @@ class SourceNetwork(
         response.close()
 
         val url = request.url.toString()
-        val solution = cleared(request, host) { networks.solvers.solve(solver, url, host, profile.proxy) }
+        val call = chain.call()
+        val solution = cleared(call, host) { networks.solvers.solve(solver, url, host, profile.proxy, it) }
 
         val retry =
             request
@@ -264,7 +284,7 @@ class SourceNetwork(
                 solution
             } else {
                 try {
-                    cleared(request, host) { networks.solvers.solvePage(solver, url, host, profile.proxy) }
+                    cleared(call, host) { networks.solvers.solvePage(solver, url, host, profile.proxy, it) }
                 } catch (e: ChallengeException) {
                     retried.close()
                     throw e
@@ -275,21 +295,33 @@ class SourceNetwork(
         return fallbackResponse(retry, own, html)
     }
 
-    /** Runs [solve] for [request] and keeps the clearance it got. */
+    /** Runs [solve] for [call] and keeps the clearance it got. */
     private fun cleared(
-        request: Request,
+        call: Call,
         host: String,
-        solve: () -> Solution,
+        solve: (SolveWaiter) -> Solution,
     ): Solution {
+        val url = call.request().url
+        // Taken now for a late solve: by then the source and its jar may have been deleted.
+        val jarNow = jar()
+        val waiter = SolveWaiter(call::isCanceled) { keepClearance(it, url, jarNow) }
         val solution =
             try {
-                solve()
+                solve(waiter)
             } catch (e: SolverException) {
                 throw ChallengeException("challenge on $host not solved: ${e.message}", e)
             }
-        solution.userAgent?.let { solverAgents[host] = it }
-        jar().saveFromResponse(request.url, Challenges.toCookies(solution, request.url))
+        keepClearance(solution, url, jar())
         return solution
+    }
+
+    private fun keepClearance(
+        solution: Solution,
+        url: HttpUrl,
+        jar: FileCookieJar,
+    ) {
+        solution.userAgent?.let { solverAgents[url.host] = it }
+        jar.saveFromResponse(url, Challenges.toCookies(solution, url))
     }
 
     /**
