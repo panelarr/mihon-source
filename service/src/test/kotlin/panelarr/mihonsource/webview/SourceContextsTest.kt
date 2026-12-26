@@ -544,6 +544,40 @@ class SourceContextsTest {
         }
 
     @Test
+    fun `after a clear an open view moves to a new context, and the old one writes nothing back`() {
+        val fake = fake()
+        var renewed = false
+        fake.handler = { command ->
+            if (command.method == "Storage.getCookies" && renewed) FakeCdp.Result(cookies("session" to "renewed")) else null
+        }
+        provider(fake.url)
+        val jar = source(1)
+        jar.merge(listOf(Cookie.parse("http://site.example/".toHttpUrl(), "session=old")!!))
+        val (view, recorder) = view(1)
+        view.loadUrl("http://site.example/")
+        assertEquals("finished http://site.example/", recorder.next())
+        val pushed = fake.sent("Storage.setCookies").size
+        assertTrue(pushed > 0)
+
+        jar.erase()
+        // The page still open renews the cookie it holds.
+        renewed = true
+        val result = LinkedBlockingQueue<String>()
+        view.evaluateJavascript("1") { result += it }
+        assertNotNull(result.poll(5, TimeUnit.SECONDS))
+        assertTrue(jar.all().isEmpty())
+
+        renewed = false
+        view.loadUrl("http://site.example/next")
+        assertEquals("finished http://site.example/next", recorder.next())
+        val contexts = fake.contextsOfTargets()
+        assertEquals(2, contexts.size)
+        assertNotEquals(contexts[0], contexts[1])
+        assertEquals(pushed, fake.sent("Storage.setCookies").size, "the new context got no cookie")
+        assertTrue(jar.all().isEmpty())
+    }
+
+    @Test
     fun `a context whose creation was cancelled is still closed when idle`() {
         val fake = fake()
         val asked = CountDownLatch(1)

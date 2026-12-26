@@ -124,6 +124,31 @@ The schedule (interval, languages, sample) comes from the `MIHON_HEALTH_CHECK_*`
 
 A `source-health` run for given `source_ids` notes every step's result (what it found, or why it failed or was skipped), so asking for a check of one source shows the same detail as `CheckSources`. The metric `mihon_source_health{source}` is 1 for OK and 0 for failing.
 
+## Cookies
+
+`MihonIntegrationsService` (admin scope) lists, imports and clears the cookies of a source's jar, the one its HTTP client and WebViews use, with or without a browser. Cookie values are never returned, also not in errors.
+
+| Call | HTTP |
+|---|---|
+| `ListSourceCookies` | `GET /v1/admin/sources/{sourceId}/cookies`: name, domain, path, expiry and flags |
+| `ImportSourceCookies` | `POST /v1/admin/sources/{sourceId}/cookies/import` with `format`, `text` and, for a header, an optional `url` |
+| `ClearSourceCookies` | `DELETE /v1/admin/sources/{sourceId}/cookies`, or `?domain=<domain>` for one domain and its subdomains. It can't be undone. |
+
+```sh
+curl -H "Authorization: Bearer $ADMIN" -X POST localhost:8902/v1/admin/sources/$SOURCE/cookies/import \
+  -d '{"format": "COOKIE_FORMAT_HEADER", "text": "session=...; theme=dark"}'
+```
+
+- **Formats:** `COOKIE_FORMAT_NETSCAPE` (a `cookies.txt`), `COOKIE_FORMAT_JSON` (a browser extension's export) and `COOKIE_FORMAT_HEADER` (`name=value; …`, for `url`, by default the source's home page; such cookies are host-only session cookies). At most 1 MiB and 3000 cookies.
+- **Only the source's own sites:** a cookie is taken when its domain is a host of the source (its home page or base URL) or shares that host's registrable domain. Others are skipped, so a whole browser's export can be pasted safely. A source that signs in on an unrelated domain can't get that domain's cookies this way.
+- **The answer** counts what was imported and what was skipped, by reason (invalid, expired, other site), and names skipped entries by position and cookie name.
+- **Import merges:** it replaces cookies with the same name, domain and path and keeps the rest. When the text itself has several such cookies, the last one wins; the others count neither as imported nor as skipped.
+- **Running work:** requests and WebViews that started before a clear can't store cookies for the cleared domains again. After an import, they can't store cookies anywhere under the imported cookies' registrable domains, so an old login can't end up beside the new one. The source's cached results are dropped.
+- **Open pages:** a WebView's next load starts in a new browser context, without the old cookies. A page that is already open keeps its old context: its own navigation and scripts can still send the old cookies until that context closes. A quiet page closes after `MIHON_WEBVIEW_LOAD_TIMEOUT`; one that keeps navigating, or that the extension keeps using, stays until the WebView is destroyed.
+- **Shared jars:** when the source's network profile names one, the answer has `sharedCookieJar`: the other sources using it are affected too.
+
+Some sites bind their cookies to the browser that got them. For anti-bot clearance cookies, also set the same user agent on the source's network profile.
+
 ## Jobs
 
 Background work runs as jobs. `MihonJobsService` (admin scope) lists them, keeps their run history and runs them on request:

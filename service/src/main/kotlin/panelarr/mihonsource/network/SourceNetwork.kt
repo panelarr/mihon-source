@@ -133,10 +133,12 @@ class SourceNetwork(
      * also on OkHttp's own threads (async calls).
      */
     private inner class SourceCallerInterceptor : Interceptor {
-        override fun intercept(chain: Interceptor.Chain): Response {
-            val id = sourceId() ?: return chain.proceed(chain.request())
-            return SourceCaller.with(id) { chain.proceed(chain.request()) }
-        }
+        override fun intercept(chain: Interceptor.Chain): Response =
+            // Cookies this exchange stores after a clear are the cleared login's, and are refused.
+            CookieClears.during {
+                val id = sourceId()
+                if (id == null) chain.proceed(chain.request()) else SourceCaller.with(id) { chain.proceed(chain.request()) }
+            }
     }
 
     /** Turns unexpected exceptions into IOExceptions, so OkHttp's async calls report them. */

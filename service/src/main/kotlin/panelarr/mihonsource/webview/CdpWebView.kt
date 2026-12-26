@@ -355,12 +355,16 @@ internal class CdpWebView(
         }
         val server = proxy?.let { "${if (socks) "socks5" else "http"}://${hostForUrl(it.host)}:${it.port}" }
         // A new proxy needs a new context (the browser fixes it at creation); the old one closes when idle.
-        val key = "source-${owner.sourceId}" + (server?.let { "-" + digest("$it ${proxy.username.orEmpty()}") } ?: "")
+        val cookies = JarCookieSync(settings.jar)
+        // Cleared or imported cookies need a new context too: the old one still holds what it had.
+        val key =
+            "source-${owner.sourceId}" + (server?.let { "-" + digest("$it ${proxy.username.orEmpty()}") } ?: "") +
+                (cookies.generation.takeIf { it > 0 }?.let { "-c$it" } ?: "")
         return Binding(
             contextKey = key,
             proxyServer = server,
             proxyCredentials = proxy?.username?.let { it to proxy.password.orEmpty() },
-            cookies = JarCookieSync(settings.jar),
+            cookies = cookies,
             userAgent = settings.userAgent,
         )
     }

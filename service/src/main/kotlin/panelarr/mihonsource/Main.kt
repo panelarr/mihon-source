@@ -14,6 +14,7 @@ import panelarr.mihonsource.api.ClientsApi
 import panelarr.mihonsource.api.ExtensionsApi
 import panelarr.mihonsource.api.IntegrationsApi
 import panelarr.mihonsource.api.JobsApi
+import panelarr.mihonsource.api.SourceCookiesApi
 import panelarr.mihonsource.api.SourcePluginApi
 import panelarr.mihonsource.api.StoresApi
 import panelarr.mihonsource.auth.AdminToken
@@ -240,7 +241,14 @@ class Application(
                         StoresApi(stores),
                         JobsApi(jobs),
                         ClientsApi(clients),
-                        IntegrationsApi(integrations, resolver, secrets, { extensions.sources().map { it.id } }, webView),
+                        IntegrationsApi(
+                            integrations,
+                            resolver,
+                            secrets,
+                            { extensions.sources().map { it.id } },
+                            webView,
+                            SourceCookiesApi(sources, networks, cache),
+                        ),
                         // Lets tools such as grpcurl discover the API. Needs the admin scope.
                         ProtoReflectionServiceV1.newInstance(),
                     ),

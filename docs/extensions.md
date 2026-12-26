@@ -25,7 +25,7 @@ Installing the version that's already installed (and working) is a no-op, so ret
 
 ## Settings and data
 
-A source's settings come from its preference screen and are stored like on Android, per source, under `prefs/`. Its cookies are kept under `cookies/`. Uninstalling keeps both unless you ask to delete the data. Some extensions read settings once when they're created; reload the extension if a change doesn't take effect.
+A source's settings come from its preference screen and are stored like on Android, per source, under `prefs/`. Its cookies are kept under `cookies/`; admins can list, import and clear them over the [API](api.md#cookies). Uninstalling keeps both unless you ask to delete the data. Some extensions read settings once when they're created; reload the extension if a change doesn't take effect.
 
 ## Android behaviour
 
