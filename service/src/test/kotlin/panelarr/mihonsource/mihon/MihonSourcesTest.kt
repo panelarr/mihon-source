@@ -2,6 +2,9 @@
 
 package panelarr.mihonsource.mihon
 
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.FilterList
@@ -15,11 +18,21 @@ import io.grpc.StatusException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.internal.http2.ConnectionShutdownException
 import okhttp3.internal.http2.ErrorCode
 import okhttp3.internal.http2.StreamResetException
 import org.junit.jupiter.api.io.TempDir
+import org.slf4j.LoggerFactory
 import panelarr.mihonsource.extension.ExtensionManager
 import panelarr.mihonsource.extension.ExtensionRecord
 import java.io.EOFException
@@ -33,6 +46,7 @@ import java.util.concurrent.TimeoutException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 
 class MihonSourcesTest {
     @TempDir
@@ -172,6 +186,61 @@ class MihonSourcesTest {
         val sources = sources()
         sources.first.webViewRefusal = { _, _ -> "no WebView here" }
         assertEquals("UNSUPPORTED", SourceErrors.outcome(failure(broken, sources)))
+    }
+
+    @Test
+    fun `JSON of another shape than expected is an unreadable answer, a rejected argument isn't`() {
+        val refused = sources().apply { first.webViewRefusal = { _, _ -> "no WebView here" } }
+        val shapes =
+            listOf<() -> Unit>(
+                { Json.parseToJsonElement("Forbidden").jsonObject },
+                { Json.parseToJsonElement("<html></html>").jsonArray },
+                { Json.parseToJsonElement("[]").jsonObject },
+                { Json.parseToJsonElement("{}").jsonPrimitive },
+            ).map { assertFailsWith<IllegalArgumentException> { it() } }
+        for (error in shapes + RuntimeException("failed", shapes.first())) {
+            val status = failure(error)
+            assertEquals("SOURCE_DOWN", SourceErrors.outcome(status), error.toString())
+            assertEquals("the source sent an answer that couldn't be read", status.status.description)
+            assertEquals("UNSUPPORTED", SourceErrors.outcome(failure(error, refused)), error.toString())
+        }
+        val wrapped = SerializationException("unreadable", IllegalArgumentException("inner"))
+        assertEquals("UNSUPPORTED", SourceErrors.outcome(failure(wrapped, refused)))
+
+        // Thrown by the extension, with the JSON library only further down the stack.
+        val own = assertFailsWith<IllegalArgumentException> { Json.decodeFromString(RejectingSerializer, "1") }
+        for (sources in listOf(sources(), refused)) {
+            assertEquals(Status.Code.INVALID_ARGUMENT, failure(own, sources).status.code)
+        }
+    }
+
+    private object RejectingSerializer : KSerializer<Int> {
+        override val descriptor = PrimitiveSerialDescriptor("Rejecting", PrimitiveKind.INT)
+
+        override fun deserialize(decoder: Decoder): Int = throw IllegalArgumentException("bad key")
+
+        override fun serialize(
+            encoder: Encoder,
+            value: Int,
+        ) = encoder.encodeInt(value)
+    }
+
+    @Test
+    fun `an unreadable answer is logged by source and exception type, without its message`() {
+        val logger = LoggerFactory.getLogger(SourceErrors::class.java) as Logger
+        val appender = ListAppender<ILoggingEvent>().apply { start() }
+        logger.addAppender(appender)
+        try {
+            failure(SerializationException("unexpected token in <secret answer>"))
+        } finally {
+            logger.detachAppender(appender)
+        }
+        val event = appender.list.single()
+        assertEquals(
+            "Source 1 sent an answer that couldn't be read (kotlinx.serialization.SerializationException)",
+            event.formattedMessage,
+        )
+        assertNull(event.throwableProxy)
     }
 
     @Test
