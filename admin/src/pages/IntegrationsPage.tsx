@@ -219,6 +219,8 @@ function BrowserAddress({ browser, onChanged }: { browser: Browser; onChanged: (
           required
           autoComplete="off"
           spellCheck={false}
+          // What's typed while a change runs would be lost when its answer comes.
+          readOnly={change.isPending}
           value={address}
           placeholder="http://webview:9222"
           onChange={(event) => {
@@ -241,7 +243,15 @@ function BrowserAddress({ browser, onChanged }: { browser: Browser; onChanged: (
         <button type="submit" className="primary" disabled={change.isPending}>
           {change.isPending ? "Saving…" : "Save"}
         </button>
-        <button type="button" disabled={test.isPending || !address.trim()} onClick={() => test.mutate(address.trim())}>
+        {/* Not disabled while it runs: that would take the keyboard's focus away. */}
+        <button
+          type="button"
+          disabled={!address.trim()}
+          aria-disabled={test.isPending}
+          onClick={() => {
+            if (!test.isPending) test.mutate(address.trim());
+          }}
+        >
           {test.isPending ? "Testing…" : "Test address"}
         </button>
         <button type="button" disabled={change.isPending || off} onClick={() => change.mutate({ url: "" })}>

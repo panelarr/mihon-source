@@ -11,7 +11,9 @@ import org.slf4j.LoggerFactory
 import panelarr.mihonsource.config.WebViewConfig
 import panelarr.mihonsource.config.WebViewLimits
 import java.io.IOException
+import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermission
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.writeText
@@ -83,6 +85,16 @@ class BrowserSettingsTest {
         assertEquals(fromEnvironment, off.shown())
         assertFalse(file.exists())
         assertEquals(fromEnvironment, settings().shown())
+    }
+
+    @Test
+    fun `the stored setting is private to its owner, also after a change`() {
+        val settings = settings()
+        val private = setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE)
+        settings.set("http://stored.invalid:9222")
+        assertEquals(private, Files.getPosixFilePermissions(file))
+        settings.set("")
+        assertEquals(private, Files.getPosixFilePermissions(file))
     }
 
     @Test

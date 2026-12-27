@@ -63,6 +63,14 @@ class BrowserAddressTest {
     }
 
     @Test
+    fun `an address shortened for show has no path either`() {
+        assertEquals("http://webview:9222", BrowserAddress.shortened("http://webview:9222/"))
+        assertEquals("wss://browsers.example/…", BrowserAddress.shortened("wss://alice@browsers.example/s3cret/devtools?t=s3cret"))
+        assertEquals("ws://[::1]:9222/…", BrowserAddress.shortened("ws://[::1]:9222/devtools/browser/abc"))
+        assertNull(BrowserAddress.shortened("http://alice:12/hunter@webview:9222"))
+    }
+
+    @Test
     fun `an address whose user info can't be told apart isn't shown at all`() {
         assertNull(BrowserAddress.shown("http://alice:12/hunter@webview:9222"))
         assertNull(BrowserAddress.shown("http://alice:12?hunter@webview:9222"))

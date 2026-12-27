@@ -52,7 +52,7 @@ class BrowserSettings(
         val saved = stored
         return when {
             saved != null -> Shown(Source.STORED, saved.url.takeUnless { saved.off }?.let(BrowserAddress::shown))
-            environment != null -> Shown(Source.ENVIRONMENT, BrowserAddress.shown(environment.url))
+            environment != null -> Shown(Source.ENVIRONMENT, BrowserAddress.shortened(environment.url))
             else -> Shown(Source.NONE, null)
         }
     }

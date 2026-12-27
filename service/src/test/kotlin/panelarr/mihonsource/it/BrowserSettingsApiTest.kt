@@ -4,7 +4,12 @@ package panelarr.mihonsource.it
 
 import io.grpc.Status
 import io.grpc.StatusException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import mockwebserver3.MockResponse
@@ -23,6 +28,7 @@ import panelarr.mihonsource.auth.Scopes
 import panelarr.mihonsource.config.WebViewConfig
 import panelarr.mihonsource.config.WebViewLimits
 import panelarr.mihonsource.fixtures.FakeCdp
+import panelarr.mihonsource.fixtures.TrickleServer
 import java.nio.file.Path
 import kotlin.io.path.exists
 import kotlin.test.Test
@@ -103,8 +109,8 @@ class BrowserSettingsApiTest {
 
     @Test
     fun `the environment's address is shown without what may be a token`() {
-        launch(WebViewLimits().at("${a.url}?token=hunter2"))
-        assertEquals(a.url, get().url)
+        launch(WebViewLimits().at("${a.url}/hunter2/devtools?token=hunter2"))
+        assertEquals("${a.url}/…", get().url)
         assertFalse("hunter2" in service!!.send("GET", "/v1/admin/browser", "").body())
     }
 
@@ -156,6 +162,35 @@ class BrowserSettingsApiTest {
     }
 
     @Test
+    fun `tries of an address that never answers in full don't hold up the browser in use`() {
+        launch()
+        set(a.url)
+        TrickleServer().use { bad ->
+            runBlocking {
+                val tries =
+                    List(4) {
+                        async(Dispatchers.IO) {
+                            service!!.integrations.testBrowser(testBrowserRequest { url = bad.url })
+                        }
+                    }
+                withTimeout(10_000) { while (bad.requests.get() < tries.size) delay(10) }
+
+                // The browser in use has to be found again, while every try is still waiting.
+                a.dropConnections()
+                withTimeout(10_000) {
+                    while (a.connections.get() < 2) {
+                        service!!.integrations.getBrowser(getBrowserRequest {})
+                        delay(10)
+                    }
+                }
+                assertTrue(tries.none { it.isCompleted }, "a try ended before the browser was back")
+
+                withTimeout(20_000) { tries.awaitAll() }.forEach { assertFalse(it.ok, it.message) }
+            }
+        }
+    }
+
+    @Test
     fun `trying an address follows no redirect`() {
         launch()
         MockWebServer().use { redirect ->
@@ -185,6 +220,20 @@ class BrowserSettingsApiTest {
         assertFalse(get().configured)
         assertEquals(200, service!!.send("PUT", "/v1/admin/browser", "{}").statusCode())
         assertEquals(BrowserAddressSource.BROWSER_ADDRESS_SOURCE_NONE, get().addressSource)
+        set(a.url)
+        // A field it doesn't take mustn't pass for none, which would undo the setting.
+        listOf(
+            """{"url": "${a.url}"}""",
+            """{"setting": {"urll": "${a.url}"}}""",
+            """{"settings": {"url": "${a.url}"}}""",
+            """{"hunter2": 1}""",
+            "hunter2",
+        ).forEach { body ->
+            val answer = service!!.send("PUT", "/v1/admin/browser", body)
+            assertEquals(400, answer.statusCode(), "$body: ${answer.body()}")
+            assertFalse("hunter2" in answer.body(), answer.body())
+            assertEquals(a.url, get().url, body)
+        }
         val refused = service!!.send("PUT", "/v1/admin/browser", """{"setting": {"url": "http://alice:hunter2@localhost"}}""")
         assertEquals(400, refused.statusCode())
         assertFalse("hunter2" in refused.body(), refused.body())

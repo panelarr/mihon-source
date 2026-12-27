@@ -18,7 +18,8 @@ object BrowserAddress {
         // Any '@': a password with a slash in it moves the '@' out of what a parser takes for user info.
         require('@' !in address) { "the browser address must not contain credentials (user:password@)" }
         require('?' !in address && '#' !in address) {
-            "the browser address must not have a query or fragment, which may hold a token"
+            "the browser address must not have a query or fragment, which may hold a token; " +
+                "a ws(s):// address that needs one can be set in MIHON_WEBVIEW_URL"
         }
         require(address.length <= MAX_LENGTH) { "the browser address is too long" }
         return try {
@@ -50,5 +51,16 @@ object BrowserAddress {
                 .build()
                 .toString()
         return "$scheme://${bare.substringAfter("://").trimEnd('/')}"
+    }
+
+    /**
+     * [shown], with any path left out as `/…`: some hosted browsers carry a token there. For
+     * an address nobody edits over the API, so it needn't be whole.
+     */
+    fun shortened(url: String): String? {
+        val whole = shown(url) ?: return null
+        val authority = whole.substringAfter("://")
+        if ('/' !in authority) return whole
+        return "${whole.substringBefore("://")}://${authority.substringBefore('/')}/…"
     }
 }

@@ -59,7 +59,8 @@ export interface paths {
          *      that are using the previous browser end with an error. The address isn't connected
          *      to first, so one nobody answers at is accepted; try it with TestBrowser. An address
          *      with credentials, a query or a fragment, or one that isn't an http(s) or ws(s) URL,
-         *      is refused with INVALID_ARGUMENT.
+         *      is refused with INVALID_ARGUMENT. So is an HTTP/JSON request with an unknown field.
+         *      A ws(s) address that needs a token in its query can only be set in MIHON_WEBVIEW_URL.
          */
         put: operations["MihonIntegrationsService_SetBrowser"];
         post?: never;
@@ -1512,7 +1513,10 @@ export interface components {
             contextsOpen?: number;
             loadTimeout?: string;
             idleTimeout?: string;
-            /** @description The configured address, without user info, query or fragment. Empty when there's none. */
+            /**
+             * @description The configured address, without user info, query or fragment. Of the environment's,
+             *      the path is left out too (`/…`). Empty when there's none.
+             */
             url?: string;
             /**
              * Format: enum
