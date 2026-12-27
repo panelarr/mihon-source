@@ -143,11 +143,12 @@ class BrowserHolderTest {
 
     private fun eventually(
         what: String,
+        found: () -> String = { "" },
         check: () -> Boolean,
     ) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS)
         while (!check()) {
-            if (System.nanoTime() > deadline) fail("not within ${WAIT_SECONDS}s: $what")
+            if (System.nanoTime() > deadline) fail("not within ${WAIT_SECONDS}s: $what ${found()}")
             Thread.sleep(5)
         }
     }
@@ -162,7 +163,7 @@ class BrowserHolderTest {
         }
 
     private fun assertLetGo(fake: FakeCdp) {
-        eventually("the old browser is disconnected") { fake.openConnections == 0 }
+        eventually("the old browser is disconnected", fake::describeConnections) { fake.openConnections == 0 }
         assertTrue(fake.targets.isEmpty(), "tabs left open: ${fake.targets}")
     }
 
