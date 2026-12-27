@@ -23,6 +23,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ChannelResult
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
@@ -616,7 +618,13 @@ internal class CdpWebView(
                     }
                     continue
                 }
-                val command = (waiting ?: received?.getOrNull())?.command ?: return null
+                val asked = waiting ?: received?.getOrNull() ?: return null
+                // A page that's being taken away is still handed what waits already: leave that for the next one.
+                if (!currentCoroutineContext().isActive) {
+                    backlog.addFirst(asked)
+                    currentCoroutineContext().ensureActive()
+                }
+                val command = asked.command
                 touch()
                 if (!handle(scope, command)) return command as? Load
             }
