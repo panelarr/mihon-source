@@ -3,6 +3,8 @@
 package panelarr.mihonsource.mihon
 
 import eu.kanade.tachiyomi.source.CatalogueSource
+import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import eu.kanade.tachiyomi.source.online.HttpSource
 import io.grpc.StatusException
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +65,9 @@ class MihonSources(
     @Volatile
     var checksEnabled: (Long) -> Boolean = { true }
 
+    /** One [mangaUpdate] at a time per source and title key. */
+    internal val titleCalls = KeyedMutex<Pair<Long, String>>()
+
     fun all(): List<MihonSource> =
         extensions.sources().filterIsInstance<MihonSource>().sortedWith(
             compareBy({
@@ -101,6 +106,32 @@ class MihonSources(
     }
 
     /**
+     * A [call] for a title's details or chapters. Extensions may refuse to work on one title
+     * twice at once, so calls for one title of one source wait for each other; the wait counts
+     * towards the call's time limit, and running out of it there is [SourceErrors.titleBusy].
+     * Every `getMangaUpdate` goes through here.
+     */
+    suspend fun mangaUpdate(
+        source: MihonSource,
+        operation: String,
+        manga: SManga,
+        fetchDetails: Boolean = false,
+        fetchChapters: Boolean = false,
+    ): SMangaUpdate =
+        call(source, operation) { mihon ->
+            var waiting = true
+            try {
+                titleCalls.withLock(source.id to manga.url) {
+                    waiting = false
+                    mihon.source.getMangaUpdate(manga, emptyList(), fetchDetails, fetchChapters)
+                }
+            } catch (e: TimeoutCancellationException) {
+                if (waiting) throw SourceErrors.titleBusy()
+                throw e
+            }
+        }
+
+    /**
      * The status of a call that failed because of its WebView, or null. Extensions wrap or
      * replace what their WebView reported, so this goes by what was noted during the call. It's
      * noted per source and may be another call's: a failure the site itself answered with is
@@ -119,6 +150,8 @@ class MihonSources(
         error: Throwable,
     ): StatusException? {
         if (SourceErrors.siteAnswered(error)) return null
+        // A call that never reached the source has no WebView to blame.
+        if (error is StatusException && SourceErrors.isTitleBusy(error)) return null
         webViewOutage(sourceId, started)?.let {
             return if (browser.changedSince(started)) SourceErrors.webViewChanged() else SourceErrors.webViewUnavailable(it)
         }
@@ -127,7 +160,14 @@ class MihonSources(
         // The extension's own withTimeout throws the same type, but before the call's time is up.
         if (error is TimeoutCancellationException && System.nanoTime() - started >= callTimeout.toNanos()) return null
         webViewMissing(sourceId, started)?.let {
-            return if (browser.changedSince(started)) SourceErrors.webViewChanged() else SourceErrors.webViewRefused(it, sourceUnknown = false)
+            return if (browser.changedSince(
+                    started,
+                )
+            ) {
+                SourceErrors.webViewChanged()
+            } else {
+                SourceErrors.webViewRefused(it, sourceUnknown = false)
+            }
         }
         return webViewRefusal(sourceId, started)?.let { SourceErrors.webViewRefused(it, sourceUnknown = true) }
     }

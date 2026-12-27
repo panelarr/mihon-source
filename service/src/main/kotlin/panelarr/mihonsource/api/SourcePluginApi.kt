@@ -261,9 +261,7 @@ class SourcePluginApi(
         if (!UrlMatch.same(web, url.toString())) return null
         val manga =
             attempt {
-                sources.call(source, "resolve_url") {
-                    it.source.getMangaUpdate(Mapping.mangaFor(key), emptyList(), true, false).manga
-                }
+                sources.mangaUpdate(source, "resolve_url", Mapping.mangaFor(key), fetchDetails = true).manga
             } ?: return null
         val details = Mapping.series(manga, key = key, detailsLoaded = true)
         if (details.title.isBlank()) return null
@@ -336,11 +334,7 @@ class SourcePluginApi(
             require(request.key.isNotEmpty()) { "key is required" }
             val source = sources.get(request.sourceId)
             cache.get(source.id, "series", ResultCache.Kind.DETAILS, request.toBuilder().clearRefresh().build(), request.refresh) {
-                val update =
-                    sources.call(
-                        source,
-                        "series",
-                    ) { it.source.getMangaUpdate(Mapping.mangaFor(request.key), emptyList(), true, false) }
+                val update = sources.mangaUpdate(source, "series", Mapping.mangaFor(request.key), fetchDetails = true)
                 val manga = update.manga
                 getSeriesResponse {
                     series =
@@ -357,11 +351,7 @@ class SourcePluginApi(
             require(request.seriesKey.isNotEmpty()) { "series_key is required" }
             val source = sources.get(request.sourceId)
             cache.get(source.id, "chapters", ResultCache.Kind.DETAILS, request.toBuilder().clearRefresh().build(), request.refresh) {
-                val update =
-                    sources.call(
-                        source,
-                        "chapters",
-                    ) { it.source.getMangaUpdate(Mapping.mangaFor(request.seriesKey), emptyList(), false, true) }
+                val update = sources.mangaUpdate(source, "chapters", Mapping.mangaFor(request.seriesKey), fetchChapters = true)
                 listChaptersResponse {
                     chapters +=
                         update.chapters.map { chapter -> Mapping.chapter(chapter, webUrl(source) { http -> http.getChapterUrl(chapter) }) }

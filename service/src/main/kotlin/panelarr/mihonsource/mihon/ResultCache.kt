@@ -4,8 +4,12 @@ package panelarr.mihonsource.mihon
 
 import com.google.protobuf.MessageLite
 import io.grpc.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import panelarr.mihonsource.metrics.Metrics
 import java.security.MessageDigest
 import java.time.Duration
@@ -15,7 +19,9 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * A short-lived, size-bounded cache of source API results, so repeated and concurrent
  * identical calls don't each reach the site. Identical calls in flight at the same time
- * share one call. Errors aren't cached. Keys are the source, the operation and a hash of
+ * share one call; if its caller is cancelled, one of the others makes it again. A call
+ * that fails, also with a cancellation of its own, fails for all who share it.
+ * Errors aren't cached. Keys are the source, the operation and a hash of
  * the request; they hold no credentials or caller identity.
  *
  * A caller can bypass it (`Cache-Control: no-cache`, or `refresh` on requests that
@@ -58,20 +64,25 @@ class ResultCache(
         val ttl = ttls[kind]?.takeIf { !it.isZero && !it.isNegative } ?: return load()
         val key = "$sourceId:$operation:${digest(request)}"
         val bypass = refresh || BYPASS.get() == true
-        if (!bypass) {
+        val mine = CompletableDeferred<MessageLite>()
+        while (!bypass) {
+            // Looked up each time round: another caller may have loaded it in the meantime.
             lookup(key)?.let { cached ->
                 metrics?.cache(operation, "hit")
                 return cached as T
             }
-            inFlight[key]?.let { shared ->
-                metrics?.cache(operation, "shared")
-                return shared.await() as T
+            val running = inFlight.putIfAbsent(key, mine) ?: break
+            metrics?.cache(operation, "shared")
+            try {
+                return running.await() as T
+            } catch (e: OwnCancellation) {
+                throw e.error
+            } catch (_: CancellationException) {
+                // Either this caller was cancelled, or the one that was loading: then load it here.
+                currentCoroutineContext().ensureActive()
             }
         }
         metrics?.cache(operation, if (bypass) "bypass" else "miss")
-        val mine = CompletableDeferred<MessageLite>()
-        val running = if (bypass) null else inFlight.putIfAbsent(key, mine)
-        if (running != null) return running.await() as T
         try {
             val seen = invalidations[sourceId]
             val value = load()
@@ -81,12 +92,21 @@ class ResultCache(
         } catch (
             @Suppress("TooGenericExceptionCaught") e: Throwable,
         ) {
-            mine.completeExceptionally(e)
+            // Removed first: a caller that joined may take over, and mustn't find this one again.
+            inFlight.remove(key, mine)
+            // Those who joined take over from a cancelled caller, not from a load that cancelled itself.
+            val own = e is CancellationException && currentCoroutineContext().isActive
+            mine.completeExceptionally(if (own) OwnCancellation(e) else e)
             throw e
         } finally {
             inFlight.remove(key, mine)
         }
     }
+
+    /** A load's own `CancellationException`, kept from reading as its caller's cancellation. */
+    private class OwnCancellation(
+        val error: CancellationException,
+    ) : Exception()
 
     /** Drops everything cached for [sourceId]. */
     @Synchronized

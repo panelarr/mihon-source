@@ -110,13 +110,13 @@ class SourceProber(
 
         private suspend fun details() =
             run(CheckStepKind.DETAILS, series != null) {
-                val manga = sources.call(source, "check_details") { it.source.getMangaUpdate(series!!, emptyList(), true, false) }.manga
+                val manga = sources.mangaUpdate(source, "check_details", series!!, fetchDetails = true).manga
                 "\"${manga.title}\""
             }
 
         private suspend fun chapters() =
             run(CheckStepKind.CHAPTERS, series != null) {
-                val list = sources.call(source, "check_chapters") { it.source.getMangaUpdate(series!!, emptyList(), false, true) }.chapters
+                val list = sources.mangaUpdate(source, "check_chapters", series!!, fetchChapters = true).chapters
                 chapter = list.lastOrNull()
                 "${list.size} chapters"
             }
@@ -160,17 +160,32 @@ class SourceProber(
                     StepOutcome(step, ok = true, duration = since(started), detail = block())
                 } catch (e: StatusException) {
                     // One turned on meanwhile came too late for this step.
-                    val needsBrowser = source.needsWebView && !(hadBrowser && browser.configured)
-                    val reason = if (needsBrowser) NEEDS_WEBVIEW else SourceErrors.outcome(e)
-                    if (firstFailure) interrupted = reason == SourceErrors.WEBVIEW_UNAVAILABLE && browser.changedSince(started)
-                    StepOutcome(
-                        step,
-                        ok = false,
-                        reason = reason,
-                        message = if (needsBrowser) "$WEBVIEW_HINT (${e.status.description})" else e.status.description,
-                        duration = since(started),
-                    )
+                    failed(step, e, since(started), needsBrowser = source.needsWebView && !(hadBrowser && browser.configured)).also {
+                        if (firstFailure && !it.skipped) {
+                            interrupted = it.reason == SourceErrors.WEBVIEW_UNAVAILABLE && browser.changedSince(started)
+                        }
+                    }
                 }
+        }
+
+        private fun failed(
+            step: CheckStepKind,
+            error: StatusException,
+            duration: Duration,
+            needsBrowser: Boolean,
+        ): StepOutcome {
+            val message = error.status.description
+            // The source was never asked, so it hasn't failed.
+            if (SourceErrors.isTitleBusy(error)) {
+                return StepOutcome(step, ok = false, skipped = true, message = message, duration = duration)
+            }
+            return StepOutcome(
+                step,
+                ok = false,
+                reason = if (needsBrowser) NEEDS_WEBVIEW else SourceErrors.outcome(error),
+                message = if (needsBrowser) "$WEBVIEW_HINT ($message)" else message,
+                duration = duration,
+            )
         }
     }
 

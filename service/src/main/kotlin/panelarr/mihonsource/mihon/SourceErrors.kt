@@ -8,6 +8,7 @@ import com.google.rpc.Code
 import com.google.rpc.ErrorInfo
 import com.google.rpc.RetryInfo
 import eu.kanade.tachiyomi.network.HttpException
+import io.grpc.Status
 import io.grpc.StatusException
 import io.grpc.protobuf.StatusProto
 import kotlinx.coroutines.CancellationException
@@ -55,7 +56,8 @@ object SourceErrors {
         if (error is CancellationException && error !is TimeoutCancellationException) throw error
         val cause = rootCause(error)
         return when {
-            error is TimeoutCancellationException || cause is SocketTimeoutException || cause is TimeoutException -> {
+            error is TimeoutCancellationException || cause is SocketTimeoutException || cause is TimeoutException ||
+                callTimedOut(error) -> {
                 status(Code.UNAVAILABLE, "SOURCE_DOWN", "the source timed out")
             }
 
@@ -169,12 +171,34 @@ object SourceErrors {
     fun siteAnswered(error: Throwable): Boolean = rootCause(error).let { it is HttpException || it is ChallengeException }
 
     /** Whether [error] is the network failing on the way to the site, or dropping the connection. */
-    fun transportFailed(error: Throwable): Boolean =
-        when (rootCause(error)) {
+    fun transportFailed(error: Throwable): Boolean = callTimedOut(error) || isNetworkFailure(rootCause(error))
+
+    private fun isNetworkFailure(cause: Throwable): Boolean =
+        when (cause) {
             is SocketException, is UnknownHostException, is InterruptedIOException, is SSLException -> true
             is EOFException, is ProtocolException, is StreamResetException, is ConnectionShutdownException -> true
             else -> false
         }
+
+    // A call out of time breaks off in whatever it was doing, and OkHttp keeps that ("Socket
+    // closed", "Canceled") as the cause of its own "timeout". It does the same to whatever is
+    // thrown after the time ran out: the site's answer or an extension's own error says more.
+    private fun callTimedOut(error: Throwable): Boolean {
+        val cause = rootCause(error)
+        val brokenOff = isNetworkFailure(cause) || (cause.javaClass == IOException::class.java && cause.message == CANCELED)
+        return brokenOff &&
+            generateSequence(error) { current -> current.cause?.takeIf { it !== current } }
+                .any { it is InterruptedIOException && it.message == CALL_TIMEOUT }
+    }
+
+    /**
+     * The call ran out of time behind another one for the same title, so the source was never
+     * asked. ABORTED, without a reason: trying again is right, and it says nothing about the source.
+     */
+    fun titleBusy(): StatusException = status(Code.ABORTED, null, "another call for this title is still running")
+
+    /** Whether [status] is [titleBusy]. */
+    fun isTitleBusy(status: StatusException): Boolean = status.status.code == Status.Code.ABORTED
 
     /**
      * Whether [error] already says what's wrong with the request: a status of our own, or a
@@ -257,6 +281,11 @@ object SourceErrors {
         }
     }
 
+    /** The message OkHttp gives a call that was cancelled. */
+    private const val CANCELED = "Canceled"
+
+    /** The message OkHttp gives a call that ran out of time. */
+    private const val CALL_TIMEOUT = "timeout"
     private const val JSON_ACCESSORS = "kotlinx.serialization.json.JsonElementKt"
     private const val HTTP_UNAUTHORIZED = 401
     private const val HTTP_FORBIDDEN = 403
