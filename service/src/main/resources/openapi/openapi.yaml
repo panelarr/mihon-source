@@ -53,7 +53,8 @@ paths:
                 - MihonIntegrationsService
             description: |-
                 GetBrowser reports the optional browser service WebView sources use: whether it's
-                 configured (MIHON_WEBVIEW_URL), whether it answers, and how much of it is in use.
+                 configured, where its address comes from (SetBrowser or MIHON_WEBVIEW_URL), whether
+                 it answers, and how much of it is in use.
             operationId: MihonIntegrationsService_GetBrowser
             responses:
                 "200":
@@ -62,13 +63,41 @@ paths:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/panelarr.mihon.v1.GetBrowserResponse'
+        put:
+            tags:
+                - MihonIntegrationsService
+            description: |-
+                SetBrowser stores the browser service's address, or that there's none, and uses it at
+                 once. The stored setting overrides MIHON_WEBVIEW_URL, also after a restart, until it
+                 is reset. Leaving `setting` unset resets it: MIHON_WEBVIEW_URL applies again. Calls
+                 that are using the previous browser end with an error. The address isn't connected
+                 to first, so one nobody answers at is accepted; try it with TestBrowser. An address
+                 with credentials, a query or a fragment, or one that isn't an http(s) or ws(s) URL,
+                 is refused with INVALID_ARGUMENT. So is an HTTP/JSON request with an unknown field.
+                 A ws(s) address that needs a token in its query can only be set in MIHON_WEBVIEW_URL.
+            operationId: MihonIntegrationsService_SetBrowser
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/panelarr.mihon.v1.SetBrowserRequest'
+                required: true
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/panelarr.mihon.v1.SetBrowserResponse'
     /v1/admin/browser/test:
         post:
             tags:
                 - MihonIntegrationsService
             description: |-
-                TestBrowser connects to the browser service now and opens a page in it, as a
-                 WebView would. Fails with FAILED_PRECONDITION when no browser is configured.
+                TestBrowser connects to a browser service now and opens a page in it, as a WebView
+                 would: the one at `url`, or else the one in use. Without `url`, fails with
+                 FAILED_PRECONDITION when no browser is configured. A `url` is refused as SetBrowser
+                 refuses it.
             operationId: MihonIntegrationsService_TestBrowser
             requestBody:
                 content:
@@ -2087,7 +2116,29 @@ components:
                 idleTimeout:
                     pattern: ^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,9})?s$
                     type: string
+                url:
+                    type: string
+                    description: |-
+                        The configured address, without user info, query or fragment. Of the environment's,
+                         the path is left out too (`/…`). Empty when there's none.
+                addressSource:
+                    enum:
+                        - BROWSER_ADDRESS_SOURCE_UNSPECIFIED
+                        - BROWSER_ADDRESS_SOURCE_NONE
+                        - BROWSER_ADDRESS_SOURCE_ENVIRONMENT
+                        - BROWSER_ADDRESS_SOURCE_STORED
+                    type: string
+                    format: enum
             description: Browser is the state of the optional browser service.
+        panelarr.mihon.v1.BrowserSetting:
+            type: object
+            properties:
+                url:
+                    type: string
+                    description: |-
+                        An http(s):// address, or a ws(s):// DevTools URL, as MIHON_WEBVIEW_URL takes. Empty
+                         stores that there's no browser.
+            description: BrowserSetting is what SetBrowser stores.
         panelarr.mihon.v1.CancelJobRunRequest:
             type: object
             properties:
@@ -2815,6 +2866,18 @@ components:
             description: |-
                 When a job runs on its own. With neither `cron` nor `interval`, it only runs on
                  request.
+        panelarr.mihon.v1.SetBrowserRequest:
+            type: object
+            properties:
+                setting:
+                    allOf:
+                        - $ref: '#/components/schemas/panelarr.mihon.v1.BrowserSetting'
+                    description: The new setting; unset goes back to MIHON_WEBVIEW_URL.
+        panelarr.mihon.v1.SetBrowserResponse:
+            type: object
+            properties:
+                browser:
+                    $ref: '#/components/schemas/panelarr.mihon.v1.Browser'
         panelarr.mihon.v1.SetDefaultProfileRequest:
             type: object
             properties:
@@ -3015,7 +3078,12 @@ components:
                     format: uint32
         panelarr.mihon.v1.TestBrowserRequest:
             type: object
-            properties: {}
+            properties:
+                url:
+                    type: string
+                    description: |-
+                        An address to try without using it for anything else; redirects aren't followed.
+                         Empty tests the browser in use.
         panelarr.mihon.v1.TestBrowserResponse:
             type: object
             properties:

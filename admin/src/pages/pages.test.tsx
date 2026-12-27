@@ -437,6 +437,106 @@ describe("integrations", () => {
     app.dispose();
   });
 
+  it("tests an address, saves it, turns the browser off and goes back to the environment's", async () => {
+    const db = createDb();
+    server.resetHandlers(...createHandlers(db));
+    const app = renderApp("/integrations");
+    const section = (await screen.findByRole("heading", { name: "Browser service" })).closest("section") as HTMLElement;
+    const input = await within(section).findByLabelText("Browser address");
+    expect(input).toHaveValue("");
+    expect(within(section).getByText(/From MIHON_WEBVIEW_URL: http:\/\/webview.example:9222/)).toBeInTheDocument();
+    const reset = within(section).getByRole("button", { name: "Use MIHON_WEBVIEW_URL" });
+    expect(reset).toBeDisabled();
+    expect(within(section).getByRole("button", { name: "Test address" })).toBeDisabled();
+
+    await userEvent.type(input, "http://down.example:9222");
+    await userEvent.click(within(section).getByRole("button", { name: "Test address" }));
+    expect(await within(section).findByText("Address doesn't work")).toBeInTheDocument();
+    // Trying it changed nothing.
+    expect(db.browser.url).toBe("http://webview.example:9222");
+
+    await userEvent.clear(input);
+    await userEvent.type(input, "http://other.example:9222{Enter}");
+    expect(await within(section).findByText("Saved.")).toBeInTheDocument();
+    expect(within(section).queryByText("Address doesn't work")).not.toBeInTheDocument();
+    expect(within(section).getByText(/Set here/)).toBeInTheDocument();
+    expect(input).toHaveValue("http://other.example:9222");
+    expect(db.browser.url).toBe("http://other.example:9222");
+
+    await userEvent.click(within(section).getByRole("button", { name: "Turn off" }));
+    expect(await within(section).findByText(/Turned off here/)).toBeInTheDocument();
+    expect(within(section).getByText("Not configured")).toBeInTheDocument();
+    expect(input).toHaveValue("");
+    expect(input).toHaveFocus();
+    expect(within(section).getByRole("button", { name: "Turn off" })).toBeDisabled();
+
+    await userEvent.click(reset);
+    expect(await within(section).findByText(/From MIHON_WEBVIEW_URL/)).toBeInTheDocument();
+    expect(within(section).getByText("Up")).toBeInTheDocument();
+    app.dispose();
+  });
+
+  it("keeps the keyboard focus on Test address while it runs", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.post("*/admin/browser/test", async () => {
+        await held;
+        return HttpResponse.json({ ok: true, message: "opened a page and ran a script" });
+      }),
+    );
+    const app = renderApp("/integrations");
+    const section = (await screen.findByRole("heading", { name: "Browser service" })).closest("section") as HTMLElement;
+    await userEvent.type(await within(section).findByLabelText("Browser address"), "http://other.example:9222");
+    await userEvent.click(within(section).getByRole("button", { name: "Test address" }));
+    const running = await within(section).findByRole("button", { name: "Testing…" });
+    expect(running).toBeEnabled();
+    expect(running).toHaveAttribute("aria-disabled", "true");
+    expect(running).toHaveFocus();
+    release();
+    expect(await within(section).findByText("Address works")).toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: "Test address" })).toHaveFocus();
+    app.dispose();
+  });
+
+  it("keeps the address as it is while it's being saved", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.put("*/admin/browser", async () => {
+        await held;
+        return HttpResponse.json({ browser: { configured: false, addressSource: "BROWSER_ADDRESS_SOURCE_STORED" } });
+      }),
+    );
+    const app = renderApp("/integrations");
+    const section = (await screen.findByRole("heading", { name: "Browser service" })).closest("section") as HTMLElement;
+    const input = await within(section).findByLabelText("Browser address");
+    await userEvent.type(input, "http://other.example:9222{Enter}");
+    await within(section).findByRole("button", { name: "Saving…" });
+    await userEvent.type(input, "3");
+    expect(input).toHaveValue("http://other.example:9222");
+    expect(within(section).getByRole("button", { name: "Saving…" })).toBeDisabled();
+    release();
+    expect(await within(section).findByText("Saved.")).toBeInTheDocument();
+    expect(input).not.toHaveAttribute("readonly");
+    app.dispose();
+  });
+
+  it("shows why an address is refused", async () => {
+    const app = renderApp("/integrations");
+    const section = (await screen.findByRole("heading", { name: "Browser service" })).closest("section") as HTMLElement;
+    const input = await within(section).findByLabelText("Browser address");
+    await userEvent.type(input, "http://alice:secret@webview.example{Enter}");
+    expect(await within(section).findByRole("alert")).toHaveTextContent("must not contain credentials");
+    await userEvent.click(within(section).getByRole("button", { name: "Test address" }));
+    await waitFor(() => expect(within(section).getAllByRole("alert")).toHaveLength(2));
+    app.dispose();
+  });
+
   it("shows the API's error when a solver is still in use", async () => {
     const app = renderApp("/integrations");
     const row = (await screen.findByText("Main solver")).closest("tr") as HTMLElement;

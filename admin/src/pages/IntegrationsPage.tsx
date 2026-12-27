@@ -2,7 +2,7 @@
 
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type FormEvent, useMemo, useState } from "react";
+import { type FormEvent, useMemo, useRef, useState } from "react";
 import { api, unwrap } from "../api/client";
 import type {
   Assignment,
@@ -102,8 +102,8 @@ function BrowserSection() {
         <h2>Browser service</h2>
       </header>
       <p className="muted">
-        Sources that use a WebView run it in an optional headless Chromium, set with <Mono>MIHON_WEBVIEW_URL</Mono>.
-        Each source gets its own browser context, with its profile's proxy, user agent and cookies.
+        Sources that use a WebView run it in an optional headless Chromium. Each source gets its own browser context,
+        with its profile's proxy, user agent and cookies.
       </p>
       {browser.isPending ? <Loading /> : null}
       <ErrorBox error={browser.error} onRetry={() => browser.refetch()} />
@@ -151,12 +151,117 @@ function BrowserSection() {
           ) : (
             <p className="muted">
               No browser is configured, so WebView sources report that they need one. Run a headless Chromium on an
-              internal network and set <Mono>MIHON_WEBVIEW_URL</Mono> to it (see the configuration docs).
+              internal network and set its address below (see the configuration docs).
             </p>
           )}
+          <BrowserAddress browser={data} onChanged={() => test.reset()} />
         </article>
       ) : null}
     </section>
+  );
+}
+
+/** Where the address in use comes from, in words. */
+function addressOrigin(browser: Browser) {
+  switch (browser.addressSource) {
+    case "BROWSER_ADDRESS_SOURCE_STORED":
+      return browser.configured
+        ? "Set here. It overrides MIHON_WEBVIEW_URL, also after a restart."
+        : "Turned off here, whatever MIHON_WEBVIEW_URL says, also after a restart.";
+    case "BROWSER_ADDRESS_SOURCE_ENVIRONMENT":
+      return `From MIHON_WEBVIEW_URL${browser.url ? `: ${browser.url}` : ""}. An address saved here overrides it.`;
+    default:
+      return "Not set, here or in MIHON_WEBVIEW_URL.";
+  }
+}
+
+/** Sets, tries, turns off and resets the browser service's address. Changes apply at once. */
+function BrowserAddress({ browser, onChanged }: { browser: Browser; onChanged: () => void }) {
+  const queryClient = useQueryClient();
+  const input = useRef<HTMLInputElement>(null);
+  const stored = browser.addressSource === "BROWSER_ADDRESS_SOURCE_STORED";
+  // What's typed, or else the address saved here.
+  const [draft, setDraft] = useState<string | null>(null);
+  const address = draft ?? (stored ? (browser.url ?? "") : "");
+  const test = useMutation({
+    mutationFn: (url: string) => unwrap(api.POST("/v1/admin/browser/test", { body: { url } })),
+  });
+  const change = useMutation({
+    // No setting at all resets; an empty address turns the browser off.
+    mutationFn: (setting: { url: string } | null) =>
+      unwrap(api.PUT("/v1/admin/browser", { body: setting ? { setting } : {} })),
+    onSuccess: async (response) => {
+      setDraft(null);
+      test.reset();
+      onChanged();
+      queryClient.setQueryData(["browser"], response.browser ?? {});
+      // Sources' capabilities and health follow the browser.
+      await queryClient.invalidateQueries();
+    },
+    // The button used may be disabled now, which would leave the keyboard nowhere.
+    onSettled: () => input.current?.focus(),
+  });
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    change.mutate({ url: address.trim() });
+  };
+  const off = stored && !browser.configured;
+  return (
+    <form className="form-grid browser-address" onSubmit={submit}>
+      <p className="muted small">{addressOrigin(browser)}</p>
+      <Field
+        label="Browser address"
+        hint="The DevTools address, http(s):// or ws(s)://, without credentials, query or fragment. Test it before saving. A change ends the calls using the browser."
+      >
+        <input
+          ref={input}
+          type="url"
+          required
+          autoComplete="off"
+          spellCheck={false}
+          // What's typed while a change runs would be lost when its answer comes.
+          readOnly={change.isPending}
+          value={address}
+          placeholder="http://webview:9222"
+          onChange={(event) => {
+            setDraft(event.target.value);
+            test.reset();
+            change.reset();
+          }}
+        />
+      </Field>
+      <ErrorBox error={test.error} title="Test address" />
+      {test.data ? (
+        <p role="status">
+          <Badge tone={test.data.ok ? "good" : "bad"}>{test.data.ok ? "Address works" : "Address doesn't work"}</Badge>{" "}
+          {test.data.message}
+        </p>
+      ) : null}
+      <ErrorBox error={change.error} />
+      {change.isSuccess ? <p role="status">Saved.</p> : null}
+      <div className="actions">
+        <button type="submit" className="primary" disabled={change.isPending}>
+          {change.isPending ? "Saving…" : "Save"}
+        </button>
+        {/* Not disabled while it runs: that would take the keyboard's focus away. */}
+        <button
+          type="button"
+          disabled={!address.trim()}
+          aria-disabled={test.isPending}
+          onClick={() => {
+            if (!test.isPending) test.mutate(address.trim());
+          }}
+        >
+          {test.isPending ? "Testing…" : "Test address"}
+        </button>
+        <button type="button" disabled={change.isPending || off} onClick={() => change.mutate({ url: "" })}>
+          Turn off
+        </button>
+        <button type="button" disabled={change.isPending || !stored} onClick={() => change.mutate(null)}>
+          Use MIHON_WEBVIEW_URL
+        </button>
+      </div>
+    </form>
   );
 }
 

@@ -114,7 +114,8 @@ button:hover:not(:disabled) {
   border-color: var(--accent);
 }
 
-button:disabled {
+button:disabled,
+button[aria-disabled="true"] {
   opacity: 0.55;
   cursor: default;
 }
@@ -415,6 +416,17 @@ code {
 
 .form-grid.two {
   grid-template-columns: 1fr 1fr;
+}
+
+/* One column that may be narrower than its buttons side by side: they wrap instead. */
+.browser-address {
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.browser-address .actions {
+  flex-wrap: wrap;
 }
 
 .span-2 {

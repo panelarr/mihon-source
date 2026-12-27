@@ -62,6 +62,7 @@ class ApiServer(
                 .builder()
                 .addServices(services)
                 .intercept(interceptors)
+                .jsonMarshallerFactory(StrictRequests::factory)
                 .enableHttpJsonTranscoding(
                     HttpJsonTranscodingOptions
                         .builder()

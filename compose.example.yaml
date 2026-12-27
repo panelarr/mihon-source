@@ -4,7 +4,8 @@
 # browser for WebView sources, hardened as described in docs/deployment.md. Copy it, adjust
 # it, and start it with
 #   docker compose -f compose.example.yaml up -d
-# The browser is off by default. To turn it on:
+# The browser is off by default. To turn it on (an address set on the admin UI's
+# Integrations page overrides MIHON_WEBVIEW_URL):
 #   MIHON_WEBVIEW_URL=http://webview:9222 docker compose -f compose.example.yaml --profile webview up -d
 
 services:

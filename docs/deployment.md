@@ -51,6 +51,8 @@ MIHON_WEBVIEW_URL=http://webview:9222 docker compose -f compose.example.yaml --p
 
 Put `MIHON_WEBVIEW_URL` in an `.env` file to keep it across runs. To turn the browser off again, remove the variable, run `docker compose -f compose.example.yaml --profile webview rm -sf webview`, then `up -d` without the profile. To check it, use **Test** on the Integrations page of the admin UI.
 
+The address can also be set on that page, which needs no restart and then [overrides `MIHON_WEBVIEW_URL`](configuration.md#setting-the-browsers-address): after that, turn the browser off or change its address there (or use **Use MIHON_WEBVIEW_URL** to go back to the variable).
+
 **What the browser can reach.** It runs pages and scripts that sites and extensions choose, and they have access to whatever its container can reach on the network: the internet, mihon-source and any proxy on its network, and probably the host and your local network too. A separate Docker network keeps it away from the containers on other networks only as long as nothing on its network forwards for it: a proxy that is also on another network does (see [With a VPN](#with-a-vpn)). Restrict it with a firewall if that matters.
 
 | Setting | Why |

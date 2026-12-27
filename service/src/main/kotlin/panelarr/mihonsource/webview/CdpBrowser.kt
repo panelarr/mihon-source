@@ -391,46 +391,39 @@ class CdpBrowser(
     }
 
     /** Reads the browser's WebSocket path from `/json/version` and points it at [target]. */
-    private suspend fun discover(): String =
-        // Its own threads: source calls waiting on WebViews may hold every I/O thread, and extension code the blocking ones.
-        withContext(WebViewDispatchers.discovery) {
-            val request =
-                Request
-                    .Builder()
-                    .url(
-                        target
-                            .newBuilder()
-                            .encodedPath("/json/version")
-                            .query(null)
-                            .build(),
-                    ).apply { hostHeader()?.let { header("Host", it) } }
-                    .build()
-            val body =
-                try {
-                    http.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) {
-                            throw WebViewUnavailableException("the browser answered HTTP ${response.code} on /json/version")
-                        }
-                        response.body.string()
-                    }
-                } catch (e: IOException) {
-                    if (e is WebViewUnavailableException) throw e
-                    throw WebViewUnavailableException("can't reach the browser: ${e.message ?: e.javaClass.simpleName}", e)
-                }
-            val advertised =
-                runCatching { Json.parseToJsonElement(body).jsonObject.string("webSocketDebuggerUrl") }.getOrNull()
-                    ?: throw WebViewUnavailableException("the browser's /json/version has no webSocketDebuggerUrl")
-            // The browser names itself as it sees itself (often localhost); reach it where it's configured instead.
-            val path =
-                runCatching {
-                    advertised
-                        .replaceFirst(Regex("^ws"), "http")
-                        .toHttpUrl()
-                        .encodedPath
-                }.getOrElse { throw WebViewUnavailableException("the browser advertised an invalid WebSocket URL") }
-            val scheme = if (target.isHttps) "wss" else "ws"
-            "$scheme://${target.host.let { if (':' in it) "[$it]" else it }}:${target.port}$path"
-        }
+    private suspend fun discover(): String {
+        val request =
+            Request
+                .Builder()
+                .url(
+                    target
+                        .newBuilder()
+                        .encodedPath("/json/version")
+                        .query(null)
+                        .build(),
+                ).apply { hostHeader()?.let { header("Host", it) } }
+                .build()
+        val body =
+            try {
+                http.fetchVersion(request, CONNECT_TIMEOUT)
+            } catch (e: IOException) {
+                if (e is WebViewUnavailableException) throw e
+                throw WebViewUnavailableException("can't reach the browser: ${e.message ?: e.javaClass.simpleName}", e)
+            }
+        val advertised =
+            runCatching { Json.parseToJsonElement(body).jsonObject.string("webSocketDebuggerUrl") }.getOrNull()
+                ?: throw WebViewUnavailableException("the browser's /json/version has no webSocketDebuggerUrl")
+        // The browser names itself as it sees itself (often localhost); reach it where it's configured instead.
+        val path =
+            runCatching {
+                advertised
+                    .replaceFirst(Regex("^ws"), "http")
+                    .toHttpUrl()
+                    .encodedPath
+            }.getOrElse { throw WebViewUnavailableException("the browser advertised an invalid WebSocket URL") }
+        val scheme = if (target.isHttps) "wss" else "ws"
+        return "$scheme://${target.host.let { if (':' in it) "[$it]" else it }}:${target.port}$path"
+    }
 
     /**
      * Chromium refuses DevTools requests whose Host header is a name rather than an IP
@@ -560,6 +553,7 @@ class CdpBrowser(
         private val MIN_REAP: Duration = Duration.ofSeconds(1)
         private val MAX_REAP: Duration = Duration.ofSeconds(30)
         private const val PING_SECONDS = 20L
+
         private val IPV4 = Regex("""\d{1,3}(\.\d{1,3}){3}""")
 
         fun defaultClient(): OkHttpClient =

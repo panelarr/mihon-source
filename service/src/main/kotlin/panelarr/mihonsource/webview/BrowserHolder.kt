@@ -21,10 +21,12 @@ import java.util.concurrent.CopyOnWriteArrayList
  * is replaced, the work ends with [BrowserChangedException] and is never moved to the new one.
  */
 class BrowserHolder(
-    /** What `MIHON_WEBVIEW_*` says: the browser in use from the start, and again after [reset]. Null for none. */
+    /** What `MIHON_WEBVIEW_*` says: the browser in use after [reset], and from the start unless [start] says otherwise. */
     private val initial: WebViewConfig?,
     private val limits: WebViewLimits = initial?.limits ?: WebViewLimits(),
     private val metrics: Metrics? = null,
+    /** The browser in use from the start: a stored setting's. Null for none. It isn't a change. */
+    start: WebViewConfig? = initial,
 ) : BrowserState,
     AutoCloseable {
     private class Change(
@@ -39,12 +41,12 @@ class BrowserHolder(
     private val retiring: MutableSet<CdpBrowser> = ConcurrentHashMap.newKeySet()
 
     // Both change only under the lock on `this`.
-    private var config: WebViewConfig? = initial
+    private var config: WebViewConfig? = start
     private var closed = false
 
     /** The browser to use now, or null for none. Ask again each time. */
     @Volatile
-    var current: CdpBrowser? = initial?.let(::open)
+    var current: CdpBrowser? = start?.let(::open)
         private set
 
     @Volatile
@@ -71,7 +73,7 @@ class BrowserHolder(
      */
     fun apply(url: String?): Job = use(url?.let(limits::at))
 
-    /** Goes back to the browser from the start, or to none if there was none. Otherwise like [apply]. */
+    /** Goes back to the environment's browser, or to none if it names none. Otherwise like [apply]. */
     fun reset(): Job = use(initial)
 
     private fun use(wanted: WebViewConfig?): Job {

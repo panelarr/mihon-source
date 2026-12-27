@@ -22,7 +22,8 @@ import panelarr.mihonsource.compat.WebViewRefusals;
  */
 public class WebView extends ViewGroup {
     public static final String MESSAGE_UNSUPPORTED =
-        "WebView needs the optional browser service, which isn't configured: set MIHON_WEBVIEW_URL to a headless Chromium";
+        "WebView needs the optional browser service, which isn't configured: set a headless Chromium's address on the "
+            + "admin UI's Integrations page, or in MIHON_WEBVIEW_URL while none is stored there";
 
     private final WebViewEngine engine;
     private final WebSettings settings = new WebSettings() {};

@@ -124,6 +124,16 @@ The schedule (interval, languages, sample) comes from the `MIHON_HEALTH_CHECK_*`
 
 A `source-health` run for given `source_ids` notes every step's result (what it found, or why it failed or was skipped), so asking for a check of one source shows the same detail as `CheckSources`. The metric `mihon_source_health{source}` is 1 for OK and 0 for failing.
 
+## The browser service
+
+`MihonIntegrationsService` (admin scope) shows, sets and tries the optional [browser service](configuration.md#the-browser-service-for-webview-sources) WebView sources use.
+
+| Call | HTTP |
+|---|---|
+| `GetBrowser` | `GET /v1/admin/browser`: whether one is configured and answers, its address and where that comes from, and how much is in use |
+| `SetBrowser` | `PUT /v1/admin/browser` with `setting.url` (empty for none), or without `setting` to go back to `MIHON_WEBVIEW_URL`. See [setting the browser's address](configuration.md#setting-the-browsers-address) |
+| `TestBrowser` | `POST /v1/admin/browser/test`: the browser in use, or with `url` another address, which is only tried |
+
 ## Cookies
 
 `MihonIntegrationsService` (admin scope) lists, imports and clears the cookies of a source's jar, the one its HTTP client and WebViews use, with or without a browser. Cookie values are never returned, also not in errors.
