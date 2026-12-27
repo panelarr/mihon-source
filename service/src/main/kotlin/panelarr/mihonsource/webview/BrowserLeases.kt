@@ -23,6 +23,8 @@ internal class BrowserLeases {
     /** The [hold]s running now. */
     private val running: MutableSet<Job> = ConcurrentHashMap.newKeySet()
 
+    val count: Int get() = running.size
+
     /** See [CdpBrowser.hold]. */
     suspend fun <T> hold(block: suspend () -> T): T {
         val caller = currentCoroutineContext()

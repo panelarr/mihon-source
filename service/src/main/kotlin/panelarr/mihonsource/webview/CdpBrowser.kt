@@ -124,6 +124,9 @@ class CdpBrowser(
     /** Pages open right now. */
     fun openPages(): Int = openPages.get()
 
+    /** The [hold]s running now, those waiting for a page or a turn included. */
+    internal val holds: Int get() = leases.count
+
     /** The most pages open at once. */
     val maxPages: Int get() = config.maxPages
 

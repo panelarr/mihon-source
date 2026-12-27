@@ -394,8 +394,11 @@ class BrowserHolderTest {
         val (forPage, page) = view(2)
         forPage.addJavascriptInterface(Any(), "bridge")
         forPage.loadUrl("http://site.example/page")
+        // One for each view, and another for each that asked for a page.
+        eventually("both wait") { old.holds == 5 }
 
         holder.apply(b.url).awaitEnd()
+        assertEquals(0, old.holds)
         for ((seen, name) in listOf(held to "held", turn to "turn", page to "page")) {
             assertContains(seen.next(), "error http://site.example/$name")
             assertEquals("finished http://site.example/$name", seen.next())
@@ -657,6 +660,7 @@ class BrowserHolderTest {
         changes.forEach { it.awaitEnd() }
         listOf(a, b).forEach(::assertLetGo)
         used.forEach {
+            assertEquals(0, it.holds, "seed $seed")
             assertEquals(0, it.openPages(), "seed $seed")
             assertEquals(0, it.openContexts(), "seed $seed")
         }
