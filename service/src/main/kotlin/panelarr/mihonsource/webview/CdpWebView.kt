@@ -505,6 +505,12 @@ internal class CdpWebView(
         /** The load the page is still working on, neither answered nor replaced: it ends with the page. */
         private val loading = AtomicReference<Load?>()
 
+        /**
+         * The load whose navigation the browser was sent last: the one a load event can answer.
+         * A late event of the page before it must not answer a load that is still being prepared.
+         */
+        @Volatile private var navigated: Load? = null
+
         private val pendingNavigation = AtomicReference<Navigation?>()
         private val inFlight = AtomicInteger()
         private val scriptIds = ConcurrentHashMap<String, String>()
@@ -536,7 +542,7 @@ internal class CdpWebView(
             turn: HostGates.Turn?,
         ): Load? =
             coroutineScope {
-                val events = Channel<CdpEvent>(Channel.UNLIMITED)
+                val events = Channel<Pair<CdpEvent, Load?>>(Channel.UNLIMITED)
                 val handle = listen(this, events)
                 val left: Load?
                 try {
@@ -560,7 +566,7 @@ internal class CdpWebView(
          */
         private fun listen(
             session: CoroutineScope,
-            events: Channel<CdpEvent>,
+            events: Channel<Pair<CdpEvent, Load?>>,
         ): AutoCloseable =
             page.onEvent { event ->
                 when (event.method) {
@@ -590,20 +596,26 @@ internal class CdpWebView(
                     }
 
                     "Page.frameNavigated", "Page.loadEventFired" -> {
-                        events.trySend(event)
+                        events.trySend(event to navigated)
                     }
                 }
             }
 
-        private suspend fun pageEvents(events: Channel<CdpEvent>) {
-            for (event in events) {
+        private suspend fun pageEvents(events: Channel<Pair<CdpEvent, Load?>>) {
+            for ((event, load) in events) {
+                // The page isn't idle while it has an event to answer: reading a title may take the whole load timeout.
+                inFlight.incrementAndGet()
                 try {
-                    touch()
-                    guarded(event.method) { if (event.method == "Page.frameNavigated") onFrameNavigated(event.params) else onLoaded() }
+                    guarded(event.method) {
+                        if (event.method == "Page.frameNavigated") onFrameNavigated(event.params) else onLoaded(load)
+                    }
                 } catch (e: WebViewUnavailableException) {
                     throw e
                 } catch (e: WebViewException) {
                     log.debug("Couldn't handle {}: {}", event.method, e.message)
+                } finally {
+                    inFlight.decrementAndGet()
+                    touch()
                 }
             }
         }
@@ -694,12 +706,13 @@ internal class CdpWebView(
                         page.send("Page.stopLoading")
                     }
                 }
+            } catch (e: WebViewUnavailableException) {
+                // The connection is gone: the session ends, and what it leaves unanswered is failed after it.
+                throw e
             } catch (e: WebViewException) {
                 running = null
                 if (command is Load) shown.compareAndSet(command, null)
                 fail(command, reason(e))
-                // The connection is gone: end the session, the next command reconnects.
-                if (e is WebViewUnavailableException) throw e
             }
             running = null
             return true
@@ -747,8 +760,9 @@ internal class CdpWebView(
                 if (isHttp(load.url)) binding.cookies?.push(page, load.url) ?: WebViewCookies.push(page, load.url)
                 navigation = Navigation(load)
                 pendingNavigation.set(navigation)
-                page.navigate(load.url)
-                loading.compareAndSet(load, null)
+                navigated = load
+                // Without a new document no load event answers it.
+                if (!page.navigate(load.url)) loading.compareAndSet(load, null)
                 // Before the next load of this host starts: it should find what this one earned.
                 binding.cookies?.pullQuietly(page)
             } catch (e: CdpLoadException) {
@@ -759,9 +773,6 @@ internal class CdpWebView(
                 failed(load, WebViewClient.ERROR_TIMEOUT, e.message.orEmpty())
             } catch (e: CdpProtocolException) {
                 failed(load, WebViewClient.ERROR_UNKNOWN, e.message.orEmpty())
-            } catch (e: WebViewUnavailableException) {
-                failed(load, WebViewClient.ERROR_CONNECT, reason(e))
-                throw e
             } finally {
                 // Only this load's: a load that replaced it may have set its own already.
                 navigation?.let { pendingNavigation.compareAndSet(it, null) }
@@ -869,7 +880,8 @@ internal class CdpWebView(
             post { view.webViewClient.onPageStarted(view, navigated, null) }
         }
 
-        private suspend fun onLoaded() {
+        /** Tells the extension the page is loaded, which answers [load]. */
+        private suspend fun onLoaded(load: Load?) {
             if (showingError) return
             val loaded = url?.takeUnless(::isErrorPage) ?: return
             if (binding.cookies != null) {
@@ -880,11 +892,15 @@ internal class CdpWebView(
             title =
                 try {
                     (page.evaluate("document.title") as? JsonPrimitive)?.content
-                } catch (e: CdpProtocolException) {
+                } catch (e: WebViewUnavailableException) {
+                    throw e
+                } catch (e: WebViewException) {
+                    // Refused or not answered in time: the page is loaded all the same.
                     log.debug("Couldn't read the page title: {}", e.message)
                     null
                 }
             progress = DONE
+            load?.let { loading.compareAndSet(it, null) }
             post { view.webViewClient.onPageFinished(view, loaded) }
         }
 
