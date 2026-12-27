@@ -194,7 +194,8 @@ class CdpConnection private constructor() : WebSocketListener() {
         pending.values.forEach { it.completeExceptionally(error) }
     }
 
-    private fun closedError(): WebViewUnavailableException = closeReason ?: WebViewUnavailableException("connection to the browser closed")
+    /** Why the connection is closed, as anything still waiting on it should fail. */
+    internal fun closedError(): WebViewUnavailableException = closeReason ?: WebViewUnavailableException("connection to the browser closed")
 
     companion object {
         val EMPTY = JsonObject(emptyMap())

@@ -374,7 +374,7 @@ internal class CdpWebView(
                 when {
                     page == null -> listOf(first)
                     e is BrowserChangedException -> page.unanswered
-                    else -> listOfNotNull(page.running)
+                    else -> page.lost
                 }
             failAll(unanswered, browser) { reason(e) }
         } catch (
@@ -383,7 +383,7 @@ internal class CdpWebView(
             // Never let one failure end the view: its later commands would go unanswered for good.
             if (fatal(e)) throw e
             log.error("A WebView's page failed: {}", e.javaClass.name)
-            failAll(listOfNotNull(session.let { if (it == null) first else it.running }), browser) { "the WebView failed" }
+            failAll(session?.lost ?: listOf(first), browser) { "the WebView failed" }
         } finally {
             turn?.close()
             // A source's context outlives its views (the browser closes it when idle); a view's own doesn't.
@@ -500,7 +500,10 @@ internal class CdpWebView(
             private set
 
         /** The load asked for last, until it failed or was stopped: the extension may wait for anything its page does. */
-        @Volatile private var shown: Load? = first as? Load
+        private val shown = AtomicReference(first as? Load)
+
+        /** The load the page is still working on, neither answered nor replaced: it ends with the page. */
+        private val loading = AtomicReference<Load?>()
 
         private val pendingNavigation = AtomicReference<Navigation?>()
         private val inFlight = AtomicInteger()
@@ -512,7 +515,12 @@ internal class CdpWebView(
         private var runtimeEnabled = false
 
         /** What the extension still waits for when the page is taken away from it, in the order it was asked. */
-        val unanswered: List<Command> get() = listOfNotNull(shown, running.takeIf { it !== shown })
+        val unanswered: List<Command> get() = withRunning(shown.get())
+
+        /** What goes unanswered when the page fails, in the order it was asked. */
+        val lost: List<Command> get() = withRunning(loading.get())
+
+        private fun withRunning(load: Load?): List<Command> = listOfNotNull(load, running.takeIf { it !== load })
 
         private val proxyAuth = binding.proxyCredentials?.let(::ProxyAuth)
 
@@ -628,7 +636,7 @@ internal class CdpWebView(
                         originalUrl = null
                         title = null
                         progress = 0
-                        shown = null
+                        shown.set(null)
                         return null
                     }
                     continue
@@ -660,8 +668,11 @@ internal class CdpWebView(
             turn: HostGates.Turn? = null,
         ): Boolean {
             running = command
-            if (command is Load) shown = command
-            if (command is Stop) shown = null
+            if (command is Load) shown.set(command)
+            if (command is Stop) {
+                shown.set(null)
+                loading.set(null)
+            }
             try {
                 when (command) {
                     is Load -> {
@@ -687,7 +698,7 @@ internal class CdpWebView(
                 }
             } catch (e: WebViewException) {
                 running = null
-                if (shown === command) shown = null
+                if (command is Load) shown.compareAndSet(command, null)
                 fail(command, reason(e))
                 // The connection is gone: end the session, the next command reconnects.
                 if (e is WebViewUnavailableException) throw e
@@ -706,11 +717,14 @@ internal class CdpWebView(
             load: Load,
             turn: HostGates.Turn?,
         ): Boolean {
+            // Replaced from here on: nothing is told about it any more.
+            loading.set(null)
             loadJob?.cancelAndJoin()
             // When the new settings can't be used, opening another page says why.
             if (!binding.ownContext && runCatching { bind() }.getOrNull()?.sameAs(binding) != true) return false
             val key = binding.turnKey(load.url)
             val held = turn ?: key?.let { browser.gates.tryEnter(it) ?: return false }
+            loading.set(load)
             // On completion rather than in the job: a job cancelled before it starts never runs.
             loadJob = scope.launch { load(load) }.also { job -> job.invokeOnCompletion { held?.close() } }
             return true
@@ -736,12 +750,13 @@ internal class CdpWebView(
                 navigation = Navigation(load)
                 pendingNavigation.set(navigation)
                 page.navigate(load.url)
+                loading.compareAndSet(load, null)
                 // Before the next load of this host starts: it should find what this one earned.
                 binding.cookies?.pullQuietly(page)
             } catch (e: CdpLoadException) {
                 val text = e.message.orEmpty().substringAfter("load: ")
                 // An aborted load was replaced or cancelled on purpose (stopLoading, an overridden redirect).
-                if ("ERR_ABORTED" !in text) failed(load, errorCode(text), text)
+                if ("ERR_ABORTED" !in text) failed(load, errorCode(text), text) else loading.compareAndSet(load, null)
             } catch (e: CdpTimeoutException) {
                 failed(load, WebViewClient.ERROR_TIMEOUT, e.message.orEmpty())
             } catch (e: CdpProtocolException) {
@@ -761,7 +776,9 @@ internal class CdpWebView(
             code: Int,
             description: String,
         ) {
-            if (shown === load) shown = null
+            loading.compareAndSet(load, null)
+            // Only if it's still the one shown: a load asked for meanwhile stays.
+            shown.compareAndSet(load, null)
             reportLoadError(load.url, code, description)
         }
 

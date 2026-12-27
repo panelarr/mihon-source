@@ -48,11 +48,14 @@ class CdpPage internal constructor(
     /**
      * Loads [url] and waits for the page's load event, at most the load timeout overall.
      * Fails with [CdpLoadException] when the browser can't load it and with
-     * [CdpTimeoutException] when it takes too long (the load is stopped then).
+     * [CdpTimeoutException] when it takes too long (the load is stopped then), and with
+     * [WebViewUnavailableException] as soon as the connection drops.
      */
     suspend fun navigate(url: String) {
         val loadFired = CompletableDeferred<Unit>()
         val handle = onEvent { if (it.method == LOAD_EVENT) loadFired.complete(Unit) }
+        // No load event follows a dropped connection.
+        val dropped = connection.closed.invokeOnCompletion { loadFired.completeExceptionally(connection.closedError()) }
         try {
             val done =
                 withTimeoutOrNull(loadTimeout.toMillis()) {
@@ -77,6 +80,7 @@ class CdpPage internal constructor(
             throw e
         } finally {
             handle.close()
+            dropped.dispose()
         }
     }
 

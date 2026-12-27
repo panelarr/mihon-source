@@ -382,6 +382,21 @@ class SourceContextsTest {
     }
 
     @Test
+    fun `a page that fails during a load takes the load along`() {
+        val fake = fake()
+        provider(fake.url)
+        source(1, userAgent = { host -> if (host == "broken.example") error("no agent") else "Source-UA" })
+        val (view, recorder) = view(1)
+
+        view.loadUrl("http://broken.example/")
+
+        assertContains(recorder.next(), "the WebView failed")
+        assertEquals("finished http://broken.example/", recorder.next())
+        view.loadUrl("http://site.example/after")
+        assertEquals("finished http://site.example/after", recorder.next())
+    }
+
+    @Test
     fun `a view uses the source's user agent unless the extension sets its own`() {
         val fake = fake()
         provider(fake.url)
