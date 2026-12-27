@@ -73,7 +73,8 @@ type Db = {
 /** Why the service refuses an address, or nothing; a small part of its rules. */
 function refusedAddress(url: string): string | undefined {
   if (url.includes("@")) return "the browser address must not contain credentials (user:password@)";
-  if (/[?#]/.test(url)) return "the browser address must not have a query or fragment, which may hold a token; a ws(s):// address that needs one can be set in MIHON_WEBVIEW_URL";
+  if (/[?#]/.test(url))
+    return "the browser address must not have a query or fragment, which may hold a token; a ws(s):// address that needs one can be set in MIHON_WEBVIEW_URL";
   if (!/^(https?|wss?):\/\/./i.test(url))
     return "the browser address must be an http(s):// or ws(s):// URL with a valid host";
   return undefined;
