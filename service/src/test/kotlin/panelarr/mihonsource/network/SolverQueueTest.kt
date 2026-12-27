@@ -104,10 +104,13 @@ class SolverQueueTest {
     @AfterEach
     fun close() {
         held.values.forEach { it.countDown() }
-        settle()
-        executor.shutdownNow()
-        site.close()
-        solver.close()
+        try {
+            settle()
+        } finally {
+            executor.shutdownNow()
+            site.close()
+            solver.close()
+        }
     }
 
     /**
@@ -349,6 +352,54 @@ class SolverQueueTest {
     }
 
     @Test
+    fun `requests through different proxies don't share a clearance`() {
+        val settings = SolverSettings("s", "Solver", SolverSettings.Type.FLARESOLVERR, solver.url("/").toString())
+
+        fun solve(
+            path: String,
+            proxyHost: String,
+        ) = executor.submit<Solution> {
+            val proxy = EffectiveProfile.Proxy(java.net.Proxy.Type.HTTP, proxyHost, PROXY_PORT, null, null)
+            solvers.solve(settings, site.url(path).toString(), site.hostName, proxy, SolveWaiter({ false }, {}))
+        }
+        hold("/a")
+        val first = solve("/a", "one.example")
+        eventually { asked.size == 1 }
+        val other = solve("/b", "two.example")
+        val same = solve("/c", "one.example")
+        // The other proxy's solve is in line behind the first: one at a time for a host.
+        eventually { solvers.waiting() == 3 && solvers.queued() == 1 }
+        release("/a")
+
+        assertEquals(page("/a"), first.get(WAIT_SECONDS, TimeUnit.SECONDS).html)
+        assertEquals(page("/b"), other.get(WAIT_SECONDS, TimeUnit.SECONDS).html)
+        assertEquals(page("/a"), same.get(WAIT_SECONDS, TimeUnit.SECONDS).html)
+        assertEquals(listOf("/a", "/b"), asked.toList())
+        assertEquals(1, solvingAtOnce.get())
+    }
+
+    @Test
+    fun `requests through different proxies don't share a page`() {
+        val settings = SolverSettings("s", "Solver", SolverSettings.Type.FLARESOLVERR, solver.url("/").toString())
+
+        fun solvePage(proxyHost: String) =
+            executor.submit<Solution> {
+                val proxy = EffectiveProfile.Proxy(java.net.Proxy.Type.HTTP, proxyHost, PROXY_PORT, null, null)
+                solvers.solvePage(settings, site.url("/a").toString(), site.hostName, proxy, SolveWaiter({ false }, {}))
+            }
+        hold("/a")
+        val first = solvePage("one.example")
+        eventually { asked.size == 1 }
+        val other = solvePage("two.example")
+        eventually { solvers.waiting() == 2 && solvers.queued() == 1 }
+        release("/a")
+
+        assertEquals(page("/a"), first.get(WAIT_SECONDS, TimeUnit.SECONDS).html)
+        assertEquals(page("/a"), other.get(WAIT_SECONDS, TimeUnit.SECONDS).html)
+        assertEquals(listOf("/a", "/a"), asked.toList())
+    }
+
+    @Test
     fun `a failed solve lets the next one run`() {
         val client = client()
         val (x) = client.busy()
@@ -373,6 +424,8 @@ class SolverQueueTest {
                 pending.call.cancel()
             }
             staying.forEach { (path, pending) -> assertEquals(page(path), pending.body()) }
+            // The cancelled callers end too, with whatever they got, before the next round.
+            leaving.forEach { (_, pending) -> pending.result.get(WAIT_SECONDS, TimeUnit.SECONDS) }
         }
         assertEquals(1, solvingAtOnce.get())
         assertTrue(solvers.queued() == 0)
@@ -386,5 +439,6 @@ class SolverQueueTest {
         const val ROUNDS = 20
         const val CALLERS = 24
         const val PAGES = 6
+        const val PROXY_PORT = 3128
     }
 }

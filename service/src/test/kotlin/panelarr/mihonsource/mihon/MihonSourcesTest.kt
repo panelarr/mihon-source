@@ -30,6 +30,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.internal.http2.ConnectionShutdownException
 import okhttp3.internal.http2.ErrorCode
 import okhttp3.internal.http2.StreamResetException
@@ -39,8 +41,10 @@ import panelarr.mihonsource.extension.ExtensionManager
 import panelarr.mihonsource.extension.ExtensionRecord
 import java.io.EOFException
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.ProtocolException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.nio.file.Path
 import java.time.Duration
@@ -49,6 +53,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class MihonSourcesTest {
     @TempDir
@@ -172,6 +177,52 @@ class MihonSourcesTest {
     }
 
     @Test
+    fun `a call timeout is the network failing, also after a refused WebView`() {
+        val refused = sources().apply { first.webViewRefusal = { _, _ -> "no WebView here" } }
+        // What OkHttp reports for a call that ran out of time: the last cause is how it broke off.
+        for (cause in listOf(IOException("Canceled"), SocketException("Socket closed"))) {
+            val timeout = InterruptedIOException("timeout").apply { initCause(cause) }
+            // `await` wraps it once more.
+            for (error in listOf(timeout, IOException(timeout.message, timeout))) {
+                for (sources in listOf(sources(), refused)) {
+                    val status = failure(error, sources)
+                    assertEquals("SOURCE_DOWN", SourceErrors.outcome(status), cause.toString())
+                    assertEquals("the source timed out", status.status.description, cause.toString())
+                }
+            }
+        }
+        // A call cancelled for another reason didn't time out.
+        assertEquals("couldn't reach the source: Canceled", failure(IOException("Canceled")).status.description)
+    }
+
+    @Test
+    fun `an extension's own error thrown after the call timeout isn't the source timing out`() {
+        val refused = sources().apply { first.webViewRefusal = { _, _ -> "no WebView here" } }
+        // As an interceptor does that waits for a view it never gets.
+        val client =
+            OkHttpClient
+                .Builder()
+                .callTimeout(Duration.ofMillis(100))
+                .addInterceptor {
+                    Thread.sleep(300)
+                    throw IOException("no token")
+                }.build()
+        val late =
+            assertFailsWith<InterruptedIOException> {
+                client.newCall(Request.Builder().url("http://localhost/").build()).execute()
+            }
+        assertEquals("no token", late.cause?.message)
+
+        val status = failure(late, refused)
+
+        assertEquals("UNSUPPORTED", SourceErrors.outcome(status))
+        assertEquals("no WebView here", status.status.description)
+        assertEquals("couldn't reach the source: no token", failure(late).status.description)
+        val unsupported = InterruptedIOException("timeout").apply { initCause(UnsupportedOperationException("not here")) }
+        assertEquals("UNSUPPORTED", SourceErrors.outcome(failure(unsupported)))
+    }
+
+    @Test
     fun `only a view refused with a browser says its source was unknown`() {
         fun detail(webViewConfigured: Boolean): String? {
             val sources = sources(webViewConfigured = webViewConfigured)
@@ -291,17 +342,62 @@ class MihonSourcesTest {
     }
 
     @Test
-    fun `waiting for a title counts towards the call's time limit`() {
+    fun `waiting for a title counts towards the call's time limit, and isn't the source failing`() {
         val (sources, source) = sources(Duration.ofMillis(200))
+        // Noted by another call: this one never got to the source.
+        sources.webViewOutage = { _, _ -> "down" }
+        sources.webViewRefusal = { _, _ -> "no WebView here" }
         runBlocking {
             sources.titleCalls.withLock(source.id to "a") {
                 val manga = Mapping.mangaFor("a")
                 // Site's getMangaUpdate isn't implemented: reaching it would fail differently.
                 val status = assertFailsWith<StatusException> { sources.mangaUpdate(source, "test", manga) }
-                assertEquals("SOURCE_DOWN", SourceErrors.outcome(status))
+                assertEquals(Status.Code.ABORTED, status.status.code)
+                assertEquals("another call for this title is still running", status.status.description)
             }
         }
         assertEquals(0, sources.titleCalls.size)
+    }
+
+    @Test
+    fun `a source too slow with a title it was asked for is still SOURCE_DOWN`() {
+        val (sources, source) = sources(Duration.ofMillis(200))
+        val slow =
+            object : Source by Site {
+                override suspend fun getMangaUpdate(
+                    manga: SManga,
+                    chapters: List<SChapter>,
+                    fetchDetails: Boolean,
+                    fetchChapters: Boolean,
+                ): SMangaUpdate {
+                    delay(10_000)
+                    error("not reached")
+                }
+            }
+        val status =
+            assertFailsWith<StatusException> {
+                runBlocking { sources.mangaUpdate(MihonSource(slow, source.extension), "test", Mapping.mangaFor("a")) }
+            }
+        assertEquals("SOURCE_DOWN", SourceErrors.outcome(status))
+    }
+
+    @Test
+    fun `a check doesn't count a wait for a title as a failure`() {
+        val (sources, source) = sources(Duration.ofMillis(200))
+        val listed =
+            object : Source by Site {
+                override suspend fun getPopularManga(page: Int) = MangasPage(listOf(Mapping.mangaFor("a").apply { title = "A" }), false)
+            }
+        val result =
+            runBlocking {
+                sources.titleCalls.withLock(source.id to "a") {
+                    SourceProber(sources).probe(MihonSource(listed, source.extension), setOf(CheckStepKind.DETAILS))
+                }
+            }
+        val details = result.steps.single { it.step == CheckStepKind.DETAILS }
+        assertTrue(details.skipped, details.toString())
+        assertEquals("another call for this title is still running", details.message)
+        assertTrue(result.ok, result.steps.toString())
     }
 
     @Test

@@ -100,7 +100,8 @@ class MihonSources(
     /**
      * A [call] for a title's details or chapters. Extensions may refuse to work on one title
      * twice at once, so calls for one title of one source wait for each other; the wait counts
-     * towards the call's time limit. Every `getMangaUpdate` goes through here.
+     * towards the call's time limit, and running out of it there is [SourceErrors.titleBusy].
+     * Every `getMangaUpdate` goes through here.
      */
     suspend fun mangaUpdate(
         source: MihonSource,
@@ -110,8 +111,15 @@ class MihonSources(
         fetchChapters: Boolean = false,
     ): SMangaUpdate =
         call(source, operation) { mihon ->
-            titleCalls.withLock(source.id to manga.url) {
-                mihon.source.getMangaUpdate(manga, emptyList(), fetchDetails, fetchChapters)
+            var waiting = true
+            try {
+                titleCalls.withLock(source.id to manga.url) {
+                    waiting = false
+                    mihon.source.getMangaUpdate(manga, emptyList(), fetchDetails, fetchChapters)
+                }
+            } catch (e: TimeoutCancellationException) {
+                if (waiting) throw SourceErrors.titleBusy()
+                throw e
             }
         }
 
@@ -131,6 +139,8 @@ class MihonSources(
         error: Throwable,
     ): StatusException? {
         if (SourceErrors.siteAnswered(error)) return null
+        // A call that never reached the source has no WebView to blame.
+        if (error is StatusException && SourceErrors.isTitleBusy(error)) return null
         webViewOutage(sourceId, started)?.let { return SourceErrors.webViewUnavailable(it) }
         // Extensions also try a WebView they can do without: then the network failing is still the reason.
         if (SourceErrors.transportFailed(error) || SourceErrors.alreadyDefinite(error)) return null
