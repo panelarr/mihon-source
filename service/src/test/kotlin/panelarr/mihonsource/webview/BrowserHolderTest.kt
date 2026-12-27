@@ -325,6 +325,36 @@ class BrowserHolderTest {
     }
 
     @Test
+    fun `nothing new starts in a browser that was replaced, though it's still connected`() {
+        val a = fake()
+        val (holder, _) = holder(a.url)
+        val old = holder.current!!
+        val release = CountDownLatch(1)
+        val started = CountDownLatch(1)
+        val work =
+            CoroutineScope(Dispatchers.IO).launch {
+                old.withPage {
+                    started.countDown()
+                    release.await()
+                }
+            }
+        val done =
+            try {
+                assertTrue(started.await(WAIT_SECONDS, TimeUnit.SECONDS))
+                val change = holder.apply(null)
+                assertEquals(1, a.openConnections)
+                assertFailsWith<BrowserChangedException> { runBlocking { old.withPage { fail("a page opened") } } }
+                assertEquals(1, a.sent("Target.createTarget").size)
+                change
+            } finally {
+                release.countDown()
+            }
+        work.awaitEnd()
+        done.awaitEnd()
+        assertLetGo(a)
+    }
+
+    @Test
     fun `an invalid address changes nothing`() {
         val a = fake()
         val (holder, _) = holder(a.url)
