@@ -515,12 +515,10 @@ internal class CdpWebView(
         private var runtimeEnabled = false
 
         /** What the extension still waits for when the page is taken away from it, in the order it was asked. */
-        val unanswered: List<Command> get() = withRunning(shown.get())
+        val unanswered: List<Command> get() = shown.get().let { listOfNotNull(it, running.takeIf { command -> command !== it }) }
 
         /** What goes unanswered when the page fails, in the order it was asked. */
-        val lost: List<Command> get() = withRunning(loading.get())
-
-        private fun withRunning(load: Load?): List<Command> = listOfNotNull(load, running.takeIf { it !== load })
+        val lost: List<Command> get() = loading.get().let { listOfNotNull(it, running.takeIf { command -> command !== it }) }
 
         private val proxyAuth = binding.proxyCredentials?.let(::ProxyAuth)
 
