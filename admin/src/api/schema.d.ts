@@ -48,10 +48,20 @@ export interface paths {
         };
         /**
          * @description GetBrowser reports the optional browser service WebView sources use: whether it's
-         *      configured (MIHON_WEBVIEW_URL), whether it answers, and how much of it is in use.
+         *      configured, where its address comes from (SetBrowser or MIHON_WEBVIEW_URL), whether
+         *      it answers, and how much of it is in use.
          */
         get: operations["MihonIntegrationsService_GetBrowser"];
-        put?: never;
+        /**
+         * @description SetBrowser stores the browser service's address, or that there's none, and uses it at
+         *      once. The stored setting overrides MIHON_WEBVIEW_URL, also after a restart, until it
+         *      is reset. Leaving `setting` unset resets it: MIHON_WEBVIEW_URL applies again. Calls
+         *      that are using the previous browser end with an error. The address isn't connected
+         *      to first, so one nobody answers at is accepted; try it with TestBrowser. An address
+         *      with credentials, a query or a fragment, or one that isn't an http(s) or ws(s) URL,
+         *      is refused with INVALID_ARGUMENT.
+         */
+        put: operations["MihonIntegrationsService_SetBrowser"];
         post?: never;
         delete?: never;
         options?: never;
@@ -69,8 +79,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * @description TestBrowser connects to the browser service now and opens a page in it, as a
-         *      WebView would. Fails with FAILED_PRECONDITION when no browser is configured.
+         * @description TestBrowser connects to a browser service now and opens a page in it, as a WebView
+         *      would: the one at `url`, or else the one in use. Without `url`, fails with
+         *      FAILED_PRECONDITION when no browser is configured. A `url` is refused as SetBrowser
+         *      refuses it.
          */
         post: operations["MihonIntegrationsService_TestBrowser"];
         delete?: never;
@@ -1500,6 +1512,21 @@ export interface components {
             contextsOpen?: number;
             loadTimeout?: string;
             idleTimeout?: string;
+            /** @description The configured address, without user info, query or fragment. Empty when there's none. */
+            url?: string;
+            /**
+             * Format: enum
+             * @enum {string}
+             */
+            addressSource?: "BROWSER_ADDRESS_SOURCE_UNSPECIFIED" | "BROWSER_ADDRESS_SOURCE_NONE" | "BROWSER_ADDRESS_SOURCE_ENVIRONMENT" | "BROWSER_ADDRESS_SOURCE_STORED";
+        };
+        /** @description BrowserSetting is what SetBrowser stores. */
+        "panelarr.mihon.v1.BrowserSetting": {
+            /**
+             * @description An http(s):// address, or a ws(s):// DevTools URL, as MIHON_WEBVIEW_URL takes. Empty
+             *      stores that there's no browser.
+             */
+            url?: string;
         };
         "panelarr.mihon.v1.CancelJobRunRequest": {
             runId?: string;
@@ -1937,6 +1964,13 @@ export interface components {
             /** @description Where the schedule is configured, such as an environment variable. */
             source?: string;
         };
+        "panelarr.mihon.v1.SetBrowserRequest": {
+            /** @description The new setting; unset goes back to MIHON_WEBVIEW_URL. */
+            setting?: components["schemas"]["panelarr.mihon.v1.BrowserSetting"];
+        };
+        "panelarr.mihon.v1.SetBrowserResponse": {
+            browser?: components["schemas"]["panelarr.mihon.v1.Browser"];
+        };
         "panelarr.mihon.v1.SetDefaultProfileRequest": {
             profileId?: string;
         };
@@ -2057,7 +2091,13 @@ export interface components {
             /** Format: uint32 */
             extensionCount?: number;
         };
-        "panelarr.mihon.v1.TestBrowserRequest": Record<string, never>;
+        "panelarr.mihon.v1.TestBrowserRequest": {
+            /**
+             * @description An address to try without using it for anything else; redirects aren't followed.
+             *      Empty tests the browser in use.
+             */
+            url?: string;
+        };
         "panelarr.mihon.v1.TestBrowserResponse": {
             ok?: boolean;
             /** @description What worked, or what failed. */
@@ -2809,6 +2849,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["panelarr.mihon.v1.GetBrowserResponse"];
+                };
+            };
+        };
+    };
+    MihonIntegrationsService_SetBrowser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["panelarr.mihon.v1.SetBrowserRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["panelarr.mihon.v1.SetBrowserResponse"];
                 };
             };
         };

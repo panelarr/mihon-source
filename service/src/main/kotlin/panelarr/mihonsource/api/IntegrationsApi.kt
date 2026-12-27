@@ -31,6 +31,8 @@ import panelarr.mihon.v1.PutProfileRequest
 import panelarr.mihon.v1.PutProfileResponse
 import panelarr.mihon.v1.PutSolverRequest
 import panelarr.mihon.v1.PutSolverResponse
+import panelarr.mihon.v1.SetBrowserRequest
+import panelarr.mihon.v1.SetBrowserResponse
 import panelarr.mihon.v1.SetDefaultProfileRequest
 import panelarr.mihon.v1.SetDefaultProfileResponse
 import panelarr.mihon.v1.Solver
@@ -51,6 +53,7 @@ import panelarr.mihon.v1.proxy
 import panelarr.mihon.v1.putProfileResponse
 import panelarr.mihon.v1.putSolverResponse
 import panelarr.mihon.v1.rateLimit
+import panelarr.mihon.v1.setBrowserResponse
 import panelarr.mihon.v1.setDefaultProfileResponse
 import panelarr.mihon.v1.solver
 import panelarr.mihonsource.network.EffectiveProfile
@@ -63,7 +66,7 @@ import panelarr.mihonsource.network.RateLimitSettings
 import panelarr.mihonsource.network.SolverSettings
 import panelarr.mihonsource.network.Urls
 import panelarr.mihonsource.secret.SecretBox
-import panelarr.mihonsource.webview.BrowserHolder
+import panelarr.mihonsource.webview.BrowserSettings
 import panelarr.mihonsource.network.UserAgentMode as Mode
 
 private const val DEFAULT_PROFILE_ID = "default"
@@ -75,14 +78,28 @@ class IntegrationsApi(
     private val secrets: SecretBox,
     /** Ids of the sources currently installed. */
     private val sourceIds: () -> List<Long>,
-    /** The optional browser service for WebView sources. */
-    private val browsers: BrowserHolder,
+    /** The optional browser service for WebView sources, and its address. */
+    private val browser: BrowserSettings,
     private val cookies: SourceCookiesApi,
 ) : MihonIntegrationsServiceGrpcKt.MihonIntegrationsServiceCoroutineImplBase() {
     override suspend fun getBrowser(request: GetBrowserRequest): GetBrowserResponse =
-        rpc { getBrowserResponse { browser = browserStatus(browsers) } }
+        rpc {
+            val status = browserStatus(browser)
+            getBrowserResponse { browser = status }
+        }
 
-    override suspend fun testBrowser(request: TestBrowserRequest): TestBrowserResponse = rpc { runBrowserTest(browsers.current) }
+    override suspend fun setBrowser(request: SetBrowserRequest): SetBrowserResponse =
+        rpc {
+            browser.set(if (request.hasSetting()) request.setting.url else null)
+            val status = browserStatus(browser)
+            setBrowserResponse { browser = status }
+        }
+
+    override suspend fun testBrowser(request: TestBrowserRequest): TestBrowserResponse =
+        rpc {
+            val url = request.url.trim()
+            if (url.isEmpty()) runBrowserTest(browser.browsers.current) else runAddressTest(url, browser.limits)
+        }
 
     override suspend fun listSourceCookies(request: ListSourceCookiesRequest): ListSourceCookiesResponse = rpc { cookies.list(request) }
 

@@ -84,13 +84,30 @@ service MihonIntegrationsService {
   }
 
   // GetBrowser reports the optional browser service WebView sources use: whether it's
-  // configured (MIHON_WEBVIEW_URL), whether it answers, and how much of it is in use.
+  // configured, where its address comes from (SetBrowser or MIHON_WEBVIEW_URL), whether
+  // it answers, and how much of it is in use.
   rpc GetBrowser(GetBrowserRequest) returns (GetBrowserResponse) {
     option (google.api.http) = {get: "/v1/admin/browser"};
   }
 
-  // TestBrowser connects to the browser service now and opens a page in it, as a
-  // WebView would. Fails with FAILED_PRECONDITION when no browser is configured.
+  // SetBrowser stores the browser service's address, or that there's none, and uses it at
+  // once. The stored setting overrides MIHON_WEBVIEW_URL, also after a restart, until it
+  // is reset. Leaving `setting` unset resets it: MIHON_WEBVIEW_URL applies again. Calls
+  // that are using the previous browser end with an error. The address isn't connected
+  // to first, so one nobody answers at is accepted; try it with TestBrowser. An address
+  // with credentials, a query or a fragment, or one that isn't an http(s) or ws(s) URL,
+  // is refused with INVALID_ARGUMENT.
+  rpc SetBrowser(SetBrowserRequest) returns (SetBrowserResponse) {
+    option (google.api.http) = {
+      put: "/v1/admin/browser"
+      body: "*"
+    };
+  }
+
+  // TestBrowser connects to a browser service now and opens a page in it, as a WebView
+  // would: the one at `url`, or else the one in use. Without `url`, fails with
+  // FAILED_PRECONDITION when no browser is configured. A `url` is refused as SetBrowser
+  // refuses it.
   rpc TestBrowser(TestBrowserRequest) returns (TestBrowserResponse) {
     option (google.api.http) = {
       post: "/v1/admin/browser/test"
@@ -306,9 +323,43 @@ message Browser {
   uint32 contexts_open = 9;
   google.protobuf.Duration load_timeout = 10;
   google.protobuf.Duration idle_timeout = 11;
+  // The configured address, without user info, query or fragment. Empty when there's none.
+  string url = 12;
+  BrowserAddressSource address_source = 13;
 }
 
-message TestBrowserRequest {}
+// Where the browser service's address comes from.
+enum BrowserAddressSource {
+  BROWSER_ADDRESS_SOURCE_UNSPECIFIED = 0;
+  // Nothing is stored and MIHON_WEBVIEW_URL isn't set.
+  BROWSER_ADDRESS_SOURCE_NONE = 1;
+  // MIHON_WEBVIEW_URL.
+  BROWSER_ADDRESS_SOURCE_ENVIRONMENT = 2;
+  // Set with SetBrowser: an address, or that there's no browser.
+  BROWSER_ADDRESS_SOURCE_STORED = 3;
+}
+
+// BrowserSetting is what SetBrowser stores.
+message BrowserSetting {
+  // An http(s):// address, or a ws(s):// DevTools URL, as MIHON_WEBVIEW_URL takes. Empty
+  // stores that there's no browser.
+  string url = 1;
+}
+
+message SetBrowserRequest {
+  // The new setting; unset goes back to MIHON_WEBVIEW_URL.
+  BrowserSetting setting = 1;
+}
+
+message SetBrowserResponse {
+  Browser browser = 1;
+}
+
+message TestBrowserRequest {
+  // An address to try without using it for anything else; redirects aren't followed.
+  // Empty tests the browser in use.
+  string url = 1;
+}
 
 message TestBrowserResponse {
   bool ok = 1;

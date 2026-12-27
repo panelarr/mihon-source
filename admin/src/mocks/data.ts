@@ -376,6 +376,8 @@ export function mockBrowser(): Browser {
   return {
     configured: true,
     address: "webview.example:9222",
+    url: "http://webview.example:9222",
+    addressSource: "BROWSER_ADDRESS_SOURCE_ENVIRONMENT",
     up: true,
     product: "HeadlessChrome/140.0.0.0",
     checkedAt: "2026-01-01T00:00:00Z",

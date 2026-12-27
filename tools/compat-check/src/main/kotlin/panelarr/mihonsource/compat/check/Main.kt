@@ -68,8 +68,9 @@ fun summary(report: Report): String =
 
 /** Shown when sources failed only because no browser is configured. */
 const val WEBVIEW_HINT =
-    "WebView sources need the optional browser service: run a headless Chromium and set MIHON_WEBVIEW_URL " +
-        "(see docs/configuration.md). With it configured, they run like any other source."
+    "WebView sources need the optional browser service: run a headless Chromium and set its address on the admin " +
+        "UI's Integrations page, or in MIHON_WEBVIEW_URL (see docs/configuration.md). With it configured, they run " +
+        "like any other source."
 
 private fun needsBrowser(report: Report): Boolean =
     report.extensions.any { extension ->

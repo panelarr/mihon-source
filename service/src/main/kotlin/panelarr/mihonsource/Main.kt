@@ -66,7 +66,7 @@ import panelarr.mihonsource.store.StoreIcons
 import panelarr.mihonsource.store.StoreManager
 import panelarr.mihonsource.store.StoreReader
 import panelarr.mihonsource.store.StoreRefreshJob
-import panelarr.mihonsource.webview.BrowserHolder
+import panelarr.mihonsource.webview.BrowserSettings
 import panelarr.mihonsource.webview.CdpBrowser
 import panelarr.mihonsource.webview.CdpWebViewProvider
 import panelarr.mihonsource.webview.WebViewSourceSettings
@@ -91,11 +91,15 @@ class Application(
     val networks: SourceNetworks
     val metrics = Metrics()
 
+    private val browserSettings =
+        BrowserSettings(dataDir.resolve("config/browser.json"), config.webView, config.webViewLimits, metrics)
+
     /**
-     * The optional browser service for WebView sources: `MIHON_WEBVIEW_URL` at start, and
-     * what [BrowserHolder.apply] says after that. Everything below asks it when it needs to know.
+     * The optional browser service for WebView sources: the stored address, or else
+     * `MIHON_WEBVIEW_URL`, and what SetBrowser says after that. Everything below asks it when
+     * it needs to know.
      */
-    val browsers = BrowserHolder(config.webView, config.webViewLimits, metrics)
+    val browsers = browserSettings.browsers
 
     /** The browser service in use; null when there's none. */
     val webView: CdpBrowser? get() = browsers.current
@@ -260,7 +264,7 @@ class Application(
                             resolver,
                             secrets,
                             { extensions.sources().map { it.id } },
-                            browsers,
+                            browserSettings,
                             SourceCookiesApi(sources, networks, cache),
                         ),
                         // Lets tools such as grpcurl discover the API. Needs the admin scope.

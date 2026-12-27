@@ -70,6 +70,15 @@ type Db = {
   nextId: number;
 };
 
+/** Why the service refuses an address, or nothing; a small part of its rules. */
+function refusedAddress(url: string): string | undefined {
+  if (url.includes("@")) return "the browser address must not contain credentials (user:password@)";
+  if (/[?#]/.test(url)) return "the browser address must not have a query or fragment, which may hold a token";
+  if (!/^(https?|wss?):\/\/./i.test(url))
+    return "the browser address must be an http(s):// or ws(s):// URL with a valid host";
+  return undefined;
+}
+
 export function createDb(): Db {
   const profiles = mockProfiles();
   return {
@@ -819,16 +828,46 @@ export function createHandlers(db: Db = createDb(), latency = 0) {
       return guard(request, true) ?? ok({ browser: db.browser });
     }),
 
+    http.put(`${base}/admin/browser`, async ({ request }) => {
+      await wait();
+      const denied = guard(request, true);
+      if (denied) return denied;
+      const { setting } = (await request.json()) as { setting?: { url?: string } };
+      if (!setting) {
+        db.browser = mockBrowser();
+      } else if (!setting.url) {
+        db.browser = { configured: false, addressSource: "BROWSER_ADDRESS_SOURCE_STORED" };
+      } else {
+        const refused = refusedAddress(setting.url);
+        if (refused) return grpcError("INVALID_ARGUMENT", refused);
+        db.browser = {
+          ...mockBrowser(),
+          address: new URL(setting.url).host,
+          url: setting.url,
+          addressSource: "BROWSER_ADDRESS_SOURCE_STORED",
+        };
+      }
+      return ok({ browser: db.browser });
+    }),
+
     http.post(`${base}/admin/browser/test`, async ({ request }) => {
       await wait();
       const denied = guard(request, true);
       if (denied) return denied;
+      const { url } = (await request.json()) as { url?: string };
+      if (url) {
+        const refused = refusedAddress(url);
+        if (refused) return grpcError("INVALID_ARGUMENT", refused);
+        // In mock mode an address with "down" in it doesn't answer.
+        return ok(
+          url.includes("down")
+            ? { ok: false, message: "can't reach the browser: Connection refused" }
+            : { ok: true, message: "opened a page and ran a script" },
+        );
+      }
       const browser = db.browser;
       if (!browser.configured) {
-        return grpcError(
-          "FAILED_PRECONDITION",
-          "no browser service is configured: set MIHON_WEBVIEW_URL to a headless Chromium",
-        );
+        return grpcError("FAILED_PRECONDITION", "no browser service is configured");
       }
       return ok(
         browser.up

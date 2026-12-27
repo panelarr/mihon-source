@@ -212,7 +212,8 @@ class SourceProber(
 
         /** How to make a WebView source work, shown with [NEEDS_WEBVIEW]. */
         const val WEBVIEW_HINT =
-            "this source needs a WebView: run the optional browser service (a headless Chromium) and set MIHON_WEBVIEW_URL to it"
+            "this source needs a WebView: run the optional browser service (a headless Chromium) and set its address on " +
+                "the admin UI's Integrations page, or in MIHON_WEBVIEW_URL while none is stored there"
         private const val IMAGE_PROBE_BYTES = 64 * 1024
     }
 }

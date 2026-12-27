@@ -24,7 +24,7 @@ mihon-source reads a few environment variables at start. Each one can also be gi
 | `MIHON_CACHE_TTL_PAGES` | `30m` | The same for a chapter's page list. Images themselves are never cached. |
 | `MIHON_CACHE_TTL_FILTERS` | `1h` | The same for a source's filters. |
 | `MIHON_CACHE_MAX_MB` | `64` | Memory the result cache may use; the least recently used results go first. `0` turns the cache off. |
-| `MIHON_WEBVIEW_URL` | *(off)* | The optional browser service for WebView sources: a headless Chromium's DevTools endpoint, e.g. `http://webview:9222` (the WebSocket address is read from `/json/version`) or a `ws://…/devtools/browser/<id>` URL. Empty means off, and nothing changes. See [the browser service](#the-browser-service-for-webview-sources). |
+| `MIHON_WEBVIEW_URL` | *(off)* | The optional browser service for WebView sources: a headless Chromium's DevTools endpoint, e.g. `http://webview:9222` (the WebSocket address is read from `/json/version`) or a `ws://…/devtools/browser/<id>` URL. Empty means off, and nothing changes. An address or "off" [set over the API or in the admin UI](#setting-the-browsers-address) overrides it. See [the browser service](#the-browser-service-for-webview-sources). |
 | `MIHON_WEBVIEW_MAX_PAGES` | `2` | Browser pages open at once, across all sources. A call that finds none free waits up to the load timeout. |
 | `MIHON_WEBVIEW_LOAD_TIMEOUT` | `60s` | How long one page load (or script) in the browser may take. |
 | `MIHON_WEBVIEW_IDLE_TIMEOUT` | `5m` | Browser contexts nobody used for this long are closed. |
@@ -52,9 +52,9 @@ A solver returns what its browser shows, so a JSON or plain text answer comes wr
 
 ## The browser service for WebView sources
 
-Some extensions need a WebView. mihon-source has no browser of its own; it can use an optional headless Chromium running as its own container, spoken to over the Chrome DevTools Protocol (CDP). Without `MIHON_WEBVIEW_URL` nothing changes: WebView sources fail as before (a call answers `UNSUPPORTED`, saying a WebView needs the browser), and checks, health and the [compatibility checker](compat-check.md) report them as `NEEDS_WEBVIEW`, with a hint on enabling the browser.
+Some extensions need a WebView. mihon-source has no browser of its own; it can use an optional headless Chromium running as its own container, spoken to over the Chrome DevTools Protocol (CDP). Its address comes from `MIHON_WEBVIEW_URL` or is [set while the service runs](#setting-the-browsers-address). Without either nothing changes: WebView sources fail as before (a call answers `UNSUPPORTED`, saying a WebView needs the browser), and checks, health and the [compatibility checker](compat-check.md) report them as `NEEDS_WEBVIEW`, with a hint on enabling the browser.
 
-With it set:
+With a browser configured:
 
 - Sources that drive a WebView become callable: each `android.webkit.WebView` an extension creates is a page in the browser (see [extensions](extensions.md#webview)). Checks and health report their real outcome.
 - mihon-source connects on first use and reconnects on the next call after the browser went away, so restarting the browser needs no restart of mihon-source.
@@ -64,6 +64,20 @@ With it set:
 - Each source gets its own browser context with its profile's proxy, user agent and cookie jar; `CookieManager` uses the source's jar while a browser is configured (see [extensions](extensions.md#webview)).
 - A WebView source called while the browser is unreachable fails with `WEBVIEW_UNAVAILABLE` (ErrorInfo metadata on a `SOURCE_DOWN` error), and its health says so.
 - The admin UI's Integrations page shows the browser (configured, up or down, pages and contexts open) with a Test button; the API is `GET /v1/admin/browser` and `POST /v1/admin/browser/test`.
+
+### Setting the browser's address
+
+The browser can be turned on, moved and turned off without a restart, on the Integrations page or with `SetBrowser` (`PUT /v1/admin/browser`, admin scope):
+
+| Body | Effect |
+|---|---|
+| `{"setting": {"url": "http://webview:9222"}}` | Uses this address |
+| `{"setting": {"url": ""}}` | No browser, whatever `MIHON_WEBVIEW_URL` says |
+| `{}` | Forgets the stored setting: `MIHON_WEBVIEW_URL` applies again |
+
+A stored address or "off" overrides `MIHON_WEBVIEW_URL` and survives restarts. It takes effect at once: calls that are using the previous browser end with an error that says to try again, and later ones use the new one. The address isn't connected to before it's saved, so try it first: **Test address**, or `POST /v1/admin/browser/test` with `{"url": "…"}`, which opens a page in it without using it for anything else (it follows no redirect).
+
+Over the API, an address must be an `http(s)://` or `ws(s)://` URL without credentials (`user:password@`), query or fragment. `GetBrowser` shows the address in use (from the environment too) without them, and says in `addressSource` whether it's stored, from the environment or there's none. A stored value that can't be used (the file was changed by hand, say) is ignored with a warning, and the environment's applies. The `MIHON_WEBVIEW_MAX_PAGES` and timeout settings apply to every address.
 
 **Keep the DevTools port internal.** CDP has no authentication: anyone who reaches the port controls the browser and everything open in it: every source's cookies and logins in their contexts, pages through every source's proxy, and files the browser can read. Never publish it (no `ports:` in compose); put the browser on a network only mihon-source can reach, run it as non-root with a memory limit. If Chromium's sandbox is off in the container, the container is the boundary.
 
@@ -88,6 +102,7 @@ Chromium refuses DevTools requests whose `Host` header is a name rather than an 
 | `stores/stores.json` | Added extension stores and their pinned signing keys |
 | `stores/<store id>.json` | The last good copy of each store's extension list |
 | `config/source-health.json` | Each source's last health check, and the sources scheduled checks skip |
+| `config/browser.json` | The browser address (or "off") set with `SetBrowser`, which overrides `MIHON_WEBVIEW_URL`; absent until set |
 | `config/health-check-schedule.json` | The health-check schedule set with `SetHealthCheckSchedule`, which overrides the `MIHON_HEALTH_CHECK_*` variables; absent until set |
 | `jobs/<job id>.json` | Each job's recent runs, newest first |
 
