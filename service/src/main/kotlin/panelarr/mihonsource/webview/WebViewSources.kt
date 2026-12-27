@@ -29,7 +29,9 @@ fun interface WebViewSources {
  * Remembers what last went wrong with each source's WebViews (an unreachable browser, or a
  * refused view), so a failed call can be told apart from the site's own failure.
  */
-class WebViewNotes {
+class WebViewNotes(
+    private val clock: () -> Long = System::nanoTime,
+) {
     private class Note(
         val atNanos: Long,
         val message: String,
@@ -41,7 +43,8 @@ class WebViewNotes {
         sourceId: Long,
         message: String,
     ) {
-        notes[sourceId] = Note(System.nanoTime(), message)
+        // A thread can pause between reading the clock and storing: the newer note stays.
+        notes.merge(sourceId, Note(clock(), message)) { old, new -> if (new.atNanos - old.atNanos >= 0) new else old }
     }
 
     /** What was noted for [sourceId] at or after [sinceNanos] (`System.nanoTime`), or null. */
