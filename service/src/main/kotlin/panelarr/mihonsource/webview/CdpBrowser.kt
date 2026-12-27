@@ -13,7 +13,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -24,12 +23,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import org.slf4j.LoggerFactory
 import panelarr.mihonsource.config.WebViewConfig
 import panelarr.mihonsource.metrics.Metrics
@@ -39,7 +35,6 @@ import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.coroutines.resumeWithException
 
 /**
  * The connection to the optional browser service: a headless Chromium spoken to over the
@@ -410,7 +405,7 @@ class CdpBrowser(
                 .build()
         val body =
             try {
-                fetchVersion(request)
+                http.fetchVersion(request, CONNECT_TIMEOUT)
             } catch (e: IOException) {
                 if (e is WebViewUnavailableException) throw e
                 throw WebViewUnavailableException("can't reach the browser: ${e.message ?: e.javaClass.simpleName}", e)
@@ -428,45 +423,6 @@ class CdpBrowser(
             }.getOrElse { throw WebViewUnavailableException("the browser advertised an invalid WebSocket URL") }
         val scheme = if (target.isHttps) "wss" else "ws"
         return "$scheme://${target.host.let { if (':' in it) "[$it]" else it }}:${target.port}$path"
-    }
-
-    /**
-     * The body of `/json/version`. Whatever answers there may never finish, or not stop: the
-     * whole call is limited in time, and the body in size. It runs on the client's own
-     * threads, so a slow answer holds up neither a shared dispatcher nor another browser,
-     * and cancelling ends it.
-     */
-    private suspend fun fetchVersion(request: Request): String =
-        suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            call.timeout().timeout(CONNECT_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) = continuation.resumeWithException(e)
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        continuation.resumeWith(runCatching { response.use(::versionBody) })
-                    }
-                },
-            )
-        }
-
-    private fun versionBody(response: Response): String {
-        if (!response.isSuccessful) {
-            throw WebViewUnavailableException("the browser answered HTTP ${response.code} on /json/version")
-        }
-        val source = response.body.source()
-        if (source.request(MAX_VERSION_BYTES + 1)) {
-            throw WebViewUnavailableException("the browser's answer on /json/version is too large")
-        }
-        return source.readUtf8()
     }
 
     /**
@@ -598,8 +554,6 @@ class CdpBrowser(
         private val MAX_REAP: Duration = Duration.ofSeconds(30)
         private const val PING_SECONDS = 20L
 
-        /** Far more than Chromium's `/json/version` takes, which is a few hundred bytes. */
-        private const val MAX_VERSION_BYTES = 64L * 1024
         private val IPV4 = Regex("""\d{1,3}(\.\d{1,3}){3}""")
 
         fun defaultClient(): OkHttpClient =
