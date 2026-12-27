@@ -108,7 +108,14 @@ class BrowserChangeChromiumTest {
 
         // At its new address, in new contexts: the source's cookie came along.
         assertEquals(2, popular().seriesCount)
-        assertContains(site.requestsTo("/web/popular").last().headers["Cookie"].orEmpty(), "reader_token=tok-web-1-1-c1")
+        assertContains(
+            site
+                .requestsTo("/web/popular")
+                .last()
+                .headers["Cookie"]
+                .orEmpty(),
+            "reader_token=tok-web-1-1-c1",
+        )
         assertTrue(service.integrations.testBrowser(testBrowserRequest {}).ok)
 
         val port = ServerSocket(0).use { it.localPort }

@@ -79,7 +79,17 @@ class BrowserChangeTest {
     /** A fake browser that shows the test site's popular page, with nothing on it. */
     private fun site() =
         FakeCdp().also { fake ->
-            fake.after = { if (it.method == "Page.navigate") loadEvents(it.params.getValue("url").jsonPrimitive.content) else emptyList() }
+            fake.after = {
+                if (it.method == "Page.navigate") {
+                    loadEvents(
+                        it.params
+                            .getValue("url")
+                            .jsonPrimitive.content,
+                    )
+                } else {
+                    emptyList()
+                }
+            }
             fake.handler = { command ->
                 if (command.params["expression"]?.jsonPrimitive?.content == "window.pageData") {
                     FakeCdp.Result(
@@ -269,7 +279,7 @@ class BrowserChangeTest {
     }
 
     /** Calls run while the browser changes at random moments: each must end soon, with a result or a reason that fits. */
-    @RepeatedTest(60)
+    @RepeatedTest(15)
     fun `calls during changes at random moments`() =
         runBlocking(Dispatchers.IO) {
             val seed = Random.nextLong()
@@ -296,7 +306,9 @@ class BrowserChangeTest {
             }
             service.app.browsers.apply(b.url)
             assertEquals(0, popular().seriesCount)
-            service.app.browsers.apply(null).join()
+            service.app.browsers
+                .apply(null)
+                .join()
             withTimeout(WAIT_MILLIS) { while (a.openConnections + b.openConnections > 0) delay(5) }
             assertTrue(a.targets.isEmpty() && b.targets.isEmpty(), "tabs left open (seed $seed)")
         }

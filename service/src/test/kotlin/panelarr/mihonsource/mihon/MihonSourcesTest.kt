@@ -280,7 +280,11 @@ class MihonSourcesTest {
         ): String? {
             val (sources, source) = sources(browser = browser)
             sources.healthOf = { SourceHealthService.Health(ok = false, reason = SourceErrors.WEBVIEW_UNAVAILABLE, checkedAt = checkedAt) }
-            return sources.toProto(source).takeIf { it.hasHealth() }?.health?.reason
+            return sources
+                .toProto(source)
+                .takeIf { it.hasHealth() }
+                ?.health
+                ?.reason
         }
         val before = "2026-01-01T00:00:00Z"
         val after = "2026-01-03T00:00:00Z"

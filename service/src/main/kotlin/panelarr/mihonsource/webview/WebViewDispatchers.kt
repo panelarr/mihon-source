@@ -13,7 +13,7 @@ import kotlinx.coroutines.Dispatchers
  * own, beyond its 64-thread limit, so blocked source calls can't use them up.
  */
 internal object WebViewDispatchers {
-    private const val CDP_THREADS = 16
+    const val CDP_THREADS = 16
     private const val BLOCKING_THREADS = 32
     private const val DISCOVERY_THREADS = 2
 

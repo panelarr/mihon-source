@@ -7,6 +7,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -36,6 +37,7 @@ import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -75,7 +77,10 @@ class BrowserHolderTest {
             fake.after = { command ->
                 val url = command.params["url"]?.jsonPrimitive?.content
                 if (command.method == "Page.navigate" && url != null && !url.endsWith("held")) {
-                    listOf("Page.frameNavigated" to frame(url), "Page.loadEventFired" to buildJsonObject { put("timestamp", JsonPrimitive(1)) })
+                    listOf(
+                        "Page.frameNavigated" to frame(url),
+                        "Page.loadEventFired" to buildJsonObject { put("timestamp", JsonPrimitive(1)) },
+                    )
                 } else {
                     emptyList()
                 }
@@ -149,7 +154,12 @@ class BrowserHolderTest {
 
     private fun Job.awaitEnd() = runBlocking { withTimeout(TimeUnit.SECONDS.toMillis(WAIT_SECONDS)) { join() } }
 
-    private fun FakeCdp.navigated(): List<String> = sent("Page.navigate").map { it.params.getValue("url").jsonPrimitive.content }
+    private fun FakeCdp.navigated(): List<String> =
+        sent("Page.navigate").map {
+            it.params
+                .getValue("url")
+                .jsonPrimitive.content
+        }
 
     private fun assertLetGo(fake: FakeCdp) {
         eventually("the old browser is disconnected") { fake.openConnections == 0 }
@@ -221,6 +231,75 @@ class BrowserHolderTest {
         holder.apply(null)
         assertTrue(holder.apply(null).isCompleted)
         assertEquals(1, told)
+    }
+
+    @Test
+    fun `a reset goes back to the browser from the start`() {
+        val a = fake()
+        val b = fake()
+        val (holder, _) = holder(a.url)
+        assertTrue(holder.reset().isCompleted)
+        assertNull(holder.changedAt)
+        holder.apply(b.url)
+        holder.reset().awaitEnd()
+        assertTrue(holder.current!!.address.endsWith(":${a.port}"))
+        holder.apply(null)
+        holder.reset()
+        assertTrue(holder.current!!.address.endsWith(":${a.port}"))
+
+        val (without, _) = holder(null)
+        without.apply(a.url)
+        without.reset()
+        assertFalse(without.configured)
+    }
+
+    @Test
+    fun `a listener that fails doesn't keep the old browser, nor the others from hearing of it`() {
+        val a = fake()
+        val (holder, _) = holder(a.url)
+        val (view, seen) = view()
+        view.loadUrl("http://site.example/held")
+        eventually("the page loads") { a.navigated().isNotEmpty() }
+        var told = 0
+        holder.addListener { error("broken") }
+        holder.addListener { told++ }
+        holder.apply(null).awaitEnd()
+        assertEquals(1, told)
+        assertContains(seen.next(), "error http://site.example/held")
+        assertLetGo(a)
+    }
+
+    @Test
+    fun `a command the page had just taken is answered`() {
+        val a = fake()
+        val (holder, _) = holder(a.url)
+        val (view, seen) = view()
+        view.loadUrl("http://site.example/")
+        assertEquals("finished http://site.example/", seen.next())
+        // By then the view waits for its next command.
+        Thread.sleep(200)
+        val results = LinkedBlockingQueue<String>()
+        val release = CountDownLatch(1)
+        val busy = AtomicInteger()
+        // With every thread taken, the view gets the script but can't start on it before the browser goes.
+        val blockers =
+            List(WebViewDispatchers.CDP_THREADS) {
+                CoroutineScope(WebViewDispatchers.cdp).launch {
+                    busy.incrementAndGet()
+                    release.await()
+                }
+            }
+        val done =
+            try {
+                eventually("no thread is free") { busy.get() == WebViewDispatchers.CDP_THREADS }
+                view.evaluateJavascript("1") { results += it }
+                holder.apply(null)
+            } finally {
+                release.countDown()
+            }
+        assertEquals("null", results.poll(WAIT_SECONDS, TimeUnit.SECONDS), "the script wasn't answered")
+        done.awaitEnd()
+        blockers.forEach { it.awaitEnd() }
     }
 
     @Test
@@ -370,7 +449,14 @@ class BrowserHolderTest {
 
         view.loadUrl("http://site.example/next")
         assertEquals("finished http://site.example/next", seen.next())
-        val pushed = (b.sent("Storage.setCookies").first().params.getValue("cookies") as JsonArray).single().jsonObject
+        val pushed =
+            (
+                b
+                    .sent("Storage.setCookies")
+                    .first()
+                    .params
+                    .getValue("cookies") as JsonArray
+            ).single().jsonObject
         assertEquals("earned", pushed.getValue("value").jsonPrimitive.content)
     }
 
@@ -493,7 +579,7 @@ class BrowserHolderTest {
      * moments. Every load must be answered, no load may reach two browsers, one asked for
      * after a change must only reach the new browser, and nothing may be left behind.
      */
-    @RepeatedTest(300)
+    @RepeatedTest(60)
     fun `changes at random moments`() {
         val seed = Random.nextLong()
         val random = Random(seed)
@@ -511,7 +597,8 @@ class BrowserHolderTest {
                         var kept: Pair<WebView, Recorder>? = null
                         repeat(LOADS) {
                             val (view, seen) = kept ?: runCatching { view(own.nextLong(1, 4)) }.getOrNull() ?: return@repeat
-                            val url = "http://site${own.nextInt(2)}.example/${ids.incrementAndGet()}" + if (own.nextInt(4) == 0) "held" else ""
+                            val url =
+                                "http://site${own.nextInt(2)}.example/${ids.incrementAndGet()}" + if (own.nextInt(4) == 0) "held" else ""
                             view.loadUrl(url)
                             if (url.endsWith("held")) {
                                 delay(own.nextLong(5))

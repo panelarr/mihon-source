@@ -21,7 +21,8 @@ import java.util.concurrent.CopyOnWriteArrayList
  * is replaced, the work ends with [BrowserChangedException] and is never moved to the new one.
  */
 class BrowserHolder(
-    initial: WebViewConfig?,
+    /** What `MIHON_WEBVIEW_*` says: the browser in use from the start, and again after [reset]. Null for none. */
+    private val initial: WebViewConfig?,
     private val limits: WebViewLimits = initial?.limits ?: WebViewLimits(),
     private val metrics: Metrics? = null,
 ) : BrowserState,
@@ -68,8 +69,12 @@ class BrowserHolder(
      * Calls take effect in the order they're made, so whoever stores the address too must keep
      * storing and applying together, under one lock.
      */
-    fun apply(url: String?): Job {
-        val wanted = url?.let(limits::at)
+    fun apply(url: String?): Job = use(url?.let(limits::at))
+
+    /** Goes back to the browser from the start, or to none if there was none. Otherwise like [apply]. */
+    fun reset(): Job = use(initial)
+
+    private fun use(wanted: WebViewConfig?): Job {
         synchronized(this) {
             if (closed || wanted == config) return DONE
             val previous = current
@@ -79,9 +84,20 @@ class BrowserHolder(
             // After the switch: whoever started before this may have seen the old browser.
             change = Change(System.nanoTime(), Instant.now())
             log.info("The browser service for WebView sources is now {}", next?.address ?: "off")
-            listeners.forEach { it() }
+            listeners.forEach(::tell)
             // Last, so that the calls it ends find the new state.
             return previous?.let(::letGo) ?: DONE
+        }
+    }
+
+    /** One that fails mustn't keep the others from hearing of the change, or the old browser from being let go of. */
+    private fun tell(listener: () -> Unit) {
+        try {
+            listener()
+        } catch (
+            @Suppress("TooGenericExceptionCaught") e: Exception,
+        ) {
+            log.error("Couldn't act on the change of browser", e)
         }
     }
 

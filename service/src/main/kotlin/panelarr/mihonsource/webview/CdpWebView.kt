@@ -38,6 +38,7 @@ import panelarr.mihonsource.compat.WebViewProvider
 import java.time.Duration
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -214,7 +215,10 @@ internal class CdpWebView(
             // The source goes along to every thread, so extension code the view calls works for it too.
             SupervisorJob() + WebViewDispatchers.cdp + CoroutineName("webview-$contextKey") + SourceCaller.element(source?.sourceId),
         )
-    private val commands = Channel<Command>(Channel.UNLIMITED)
+
+    /** Commands a page had just taken when it was taken away from the view: nobody has seen them. */
+    private val lost = ConcurrentLinkedQueue<Command>()
+    private val commands = Channel<Command>(Channel.UNLIMITED, onUndeliveredElement = lost::add)
     private val bridges = ConcurrentHashMap<String, JsBridge>()
 
     @Volatile private var destroyed = false
@@ -431,6 +435,7 @@ internal class CdpWebView(
         reason: String,
     ) {
         first?.let { fail(it, reason) }
+        while (true) fail(lost.poll() ?: break, reason)
         while (true) fail(commands.tryReceive().getOrNull() ?: break, reason)
     }
 
