@@ -95,7 +95,7 @@ class WebRtcProxyChromiumTest {
                                 { host -> "PanelarrTest/$SOURCE (+$host)" },
                                 FileCookieJar(dir.resolve("cookies.json")),
                             )
-                        AndroidHost.webViewProvider = CdpWebViewProvider(browser, config, ::sourceSettings)
+                        AndroidHost.webViewProvider = CdpWebViewProvider({ browser }, config.loadTimeout, ::sourceSettings)
                         val view = load("http://probe.test/page")
                         awaitProbe(view, received, stopOnPacket)
                         // Let a packet that is still on its way land before counting.

@@ -13,8 +13,8 @@ import panelarr.mihonsource.compat.WebViewRefusals;
 
 /**
  * Android's WebView, backed by the optional browser service. mihon-source has no browser
- * engine of its own: when the host has a browser it installs a {@link WebViewProvider}, and
- * each WebView drives a page in that browser. Without one, constructing a WebView throws
+ * engine of its own: while the host has a browser, its {@link WebViewProvider} makes each
+ * WebView drive a page in that browser. Without one, constructing a WebView throws
  * {@link UnsupportedOperationException} with a hint on how to enable the browser.
  *
  * <p>As on Android, every method returns at once; page callbacks and script results arrive
@@ -32,11 +32,12 @@ public class WebView extends ViewGroup {
     public WebView(Context context) {
         super(context);
         WebViewProvider provider = AndroidHost.INSTANCE.getWebViewProvider();
-        if (provider == null) {
+        WebViewEngine created = provider == null ? null : provider.create(this);
+        if (created == null) {
             refused();
             throw new UnsupportedOperationException(MESSAGE_UNSUPPORTED);
         }
-        engine = provider.create(this);
+        engine = created;
     }
 
     /**

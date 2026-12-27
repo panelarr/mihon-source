@@ -7,12 +7,12 @@ import android.webkit.WebView
 
 /**
  * Makes the engine behind each `android.webkit.WebView`. The host installs one in
- * [AndroidHost.webViewProvider] when a browser is configured; without one, constructing a
+ * [AndroidHost.webViewProvider]; without one, or while it has no browser, constructing a
  * WebView throws, as it always did.
  */
 fun interface WebViewProvider {
-    /** Called from the WebView's constructor, so it must not block. */
-    fun create(view: WebView): WebViewEngine
+    /** Called from the WebView's constructor, so it must not block. Null while there's no browser. */
+    fun create(view: WebView): WebViewEngine?
 }
 
 /**
@@ -98,4 +98,7 @@ interface WebCookieStore {
 /** Finds the cookie store of a source, or null to use the manager's own process-wide store. */
 fun interface WebCookieStores {
     fun forSource(sourceId: Long): WebCookieStore?
+
+    /** Whether sources have stores of their own now. While they don't, all code uses the process-wide one. */
+    fun active(): Boolean = true
 }

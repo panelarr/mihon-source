@@ -152,24 +152,53 @@ class Metrics {
             .register(registry)
     }
 
+    private class WebViewGauges(
+        val up: () -> Int,
+        val pagesOpen: () -> Int,
+    )
+
+    /** What the browser gauges read. The registry keeps the first gauge of a name, so a newer browser goes in here. */
+    @Volatile
+    private var webView: WebViewGauges? = null
+    private var webViewMeters = emptyList<Gauge>()
+
     /**
      * Gauges for the optional browser service, read at scrape time: whether it was reachable
-     * when last tried (1 or 0) and the pages open now. Registered only when it's configured.
+     * when last tried (1 or 0) and the pages open now. They show the browser registered last,
+     * and are there only while one is configured: closing its handle removes them.
      */
     fun webViewGauges(
         up: () -> Int,
         pagesOpen: () -> Int,
-    ) {
-        Gauge
-            .builder("mihon_webview_up", up) { it().toDouble() }
-            .description("Whether the browser service was reachable when last tried: 1 or 0")
-            .strongReference(true)
-            .register(registry)
-        Gauge
-            .builder("mihon_webview_pages_open", pagesOpen) { it().toDouble() }
-            .description("Browser pages open now")
-            .strongReference(true)
-            .register(registry)
+    ): AutoCloseable {
+        val mine = WebViewGauges(up, pagesOpen)
+        synchronized(this) {
+            webView = mine
+            if (webViewMeters.isEmpty()) {
+                webViewMeters =
+                    listOf(
+                        Gauge
+                            .builder("mihon_webview_up", this) { (it.webView?.up?.invoke() ?: 0).toDouble() }
+                            .description("Whether the browser service was reachable when last tried: 1 or 0")
+                            .strongReference(true)
+                            .register(registry),
+                        Gauge
+                            .builder("mihon_webview_pages_open", this) { (it.webView?.pagesOpen?.invoke() ?: 0).toDouble() }
+                            .description("Browser pages open now")
+                            .strongReference(true)
+                            .register(registry),
+                    )
+            }
+        }
+        return AutoCloseable {
+            synchronized(this) {
+                if (webView === mine) {
+                    webView = null
+                    webViewMeters.forEach(registry::remove)
+                    webViewMeters = emptyList()
+                }
+            }
+        }
     }
 
     /** One page load in the browser: [outcome] is "ok", "timeout" or "error". */

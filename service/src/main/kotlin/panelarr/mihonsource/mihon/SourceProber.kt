@@ -26,6 +26,8 @@ data class SourceCheckResult(
     val source: MihonSource,
     val steps: List<StepOutcome>,
     val checkedAt: Instant,
+    /** The browser service changed under the check and made it fail, which says nothing about the source. */
+    val interrupted: Boolean = false,
 ) {
     val ok: Boolean get() = steps.none { !it.ok && !it.skipped }
 
@@ -46,7 +48,7 @@ data class SourceCheckResult(
  */
 class SourceProber(
     private val sources: MihonSources,
-    private val webViewConfigured: Boolean = false,
+    private val browser: BrowserState = BrowserState.Fixed(configured = false),
 ) {
     suspend fun probe(
         source: MihonSource,
@@ -56,7 +58,7 @@ class SourceProber(
         val steps = withPrerequisites(requested.ifEmpty { setOf(CheckStepKind.POPULAR) }, searchQuery)
         val walk = Walk(source, steps, searchQuery?.takeIf { it.isNotBlank() })
         walk.all()
-        return SourceCheckResult(source, walk.results, Instant.now())
+        return SourceCheckResult(source, walk.results, Instant.now(), walk.interrupted)
     }
 
     /** One check of one source; what each step finds is kept for the next. */
@@ -66,6 +68,8 @@ class SourceProber(
         private val searchQuery: String?,
     ) {
         val results = mutableListOf<StepOutcome>()
+        var interrupted = false
+            private set
         private var series: SManga? = null
         private var title: String? = null
         private var chapter: SChapter? = null
@@ -149,11 +153,18 @@ class SourceProber(
                 return
             }
             val started = System.nanoTime()
+            val hadBrowser = browser.configured
+            val firstFailure = results.none { !it.ok && !it.skipped }
             results +=
                 try {
                     StepOutcome(step, ok = true, duration = since(started), detail = block())
                 } catch (e: StatusException) {
-                    failed(step, e, since(started))
+                    // One turned on meanwhile came too late for this step.
+                    failed(step, e, since(started), needsBrowser = source.needsWebView && !(hadBrowser && browser.configured)).also {
+                        if (firstFailure && !it.skipped) {
+                            interrupted = it.reason == SourceErrors.WEBVIEW_UNAVAILABLE && browser.changedSince(started)
+                        }
+                    }
                 }
         }
 
@@ -161,13 +172,13 @@ class SourceProber(
             step: CheckStepKind,
             error: StatusException,
             duration: Duration,
+            needsBrowser: Boolean,
         ): StepOutcome {
             val message = error.status.description
             // The source was never asked, so it hasn't failed.
             if (SourceErrors.isTitleBusy(error)) {
                 return StepOutcome(step, ok = false, skipped = true, message = message, duration = duration)
             }
-            val needsBrowser = source.needsWebView && !webViewConfigured
             return StepOutcome(
                 step,
                 ok = false,

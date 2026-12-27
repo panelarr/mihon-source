@@ -66,10 +66,8 @@ class HostGates {
     }
 }
 
-/** One view's turns at [gates]: only its newest load is worth waiting for. */
-internal class LoadTurns(
-    private val gates: HostGates,
-) {
+/** One view's turns at its browser's gates: only its newest load is worth waiting for. */
+internal class LoadTurns {
     /** The load (or stop) asked for last, which replaces any load before it. */
     @Volatile private var newest: Any? = null
 
@@ -82,8 +80,9 @@ internal class LoadTurns(
         waiting?.cancel()
     }
 
-    /** Waits for [key]'s turn for [load]. Null when it was replaced before or meanwhile. */
+    /** Waits for [key]'s turn at [gates] for [load]. Null when it was replaced before or meanwhile. */
     suspend fun await(
+        gates: HostGates,
         key: String,
         load: Any,
     ): HostGates.Turn? {

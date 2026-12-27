@@ -154,6 +154,19 @@ object SourceErrors {
             metadata = mapOf(DETAIL to WEBVIEW_UNAVAILABLE),
         )
 
+    /**
+     * The browser service was replaced, turned on or turned off while the source's call needed
+     * it. To the contract it's [webViewUnavailable]: the browser wasn't there for this call,
+     * which says nothing about the next one, so callers should try again.
+     */
+    fun webViewChanged(): StatusException =
+        status(
+            Code.UNAVAILABLE,
+            "SOURCE_DOWN",
+            "the browser service for WebView sources was changed or turned on or off during the call; try again",
+            metadata = mapOf(DETAIL to WEBVIEW_UNAVAILABLE),
+        )
+
     /** Whether [error] is the site's own answer (an HTTP error or a challenge), which no browser outage explains. */
     fun siteAnswered(error: Throwable): Boolean = rootCause(error).let { it is HttpException || it is ChallengeException }
 

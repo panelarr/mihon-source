@@ -44,8 +44,9 @@ object AndroidHost {
     /**
      * Where `android.webkit.CookieManager` keeps the cookies of the source the calling code
      * works for ([SourceCaller]). Null (the default) uses the manager's own in-memory store,
-     * shared by the whole process. When set, code whose source can't be told gets no cookies
-     * and can store none, so that sources never share any by accident.
+     * shared by the whole process, and so do stores that aren't [active][WebCookieStores.active].
+     * Otherwise code whose source can't be told gets no cookies and can store none, so that
+     * sources never share any by accident.
      */
     @Volatile
     var cookieStores: WebCookieStores? = null
@@ -55,13 +56,13 @@ object AndroidHost {
     var sourceFinder: SourceFinder? = null
 
     /**
-     * Makes the engine behind `android.webkit.WebView`, when the host has a browser. Null
-     * (the default) means there's none, and constructing a WebView throws.
+     * Makes the engine behind `android.webkit.WebView`, while the host has a browser. Null
+     * (the default) means there never is one, and constructing a WebView throws.
      */
     @Volatile
     var webViewProvider: WebViewProvider? = null
 
-    /** Told when a WebView is refused for lack of a [webViewProvider]. */
+    /** Told when a WebView is refused for lack of a browser. */
     @Volatile
     var webViewRefusals: WebViewRefusals? = null
 

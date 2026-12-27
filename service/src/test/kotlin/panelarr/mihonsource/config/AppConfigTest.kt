@@ -64,6 +64,21 @@ class AppConfigTest {
     }
 
     @Test
+    fun `the browser limits are kept for a browser set later, and bad ones don't stop a start without one`() {
+        val limits = mapOf("MIHON_WEBVIEW_MAX_PAGES" to "4", "MIHON_WEBVIEW_LOAD_TIMEOUT" to "90s")
+        val unset = AppConfig.fromEnv(limits)
+        assertNull(unset.webView)
+        assertEquals(WebViewLimits(4, Duration.ofSeconds(90)), unset.webViewLimits)
+        assertEquals(
+            WebViewConfig("http://webview:9222", 4, Duration.ofSeconds(90)),
+            unset.webViewLimits.at("http://webview:9222/"),
+        )
+        assertEquals(unset.webViewLimits, AppConfig.fromEnv(limits + ("MIHON_WEBVIEW_URL" to "http://webview:9222")).webViewLimits)
+        assertEquals(WebViewLimits(), AppConfig.fromEnv(mapOf("MIHON_WEBVIEW_MAX_PAGES" to "none")).webViewLimits)
+        assertEquals(WebViewLimits(), AppConfig.fromEnv(mapOf("MIHON_WEBVIEW_MAX_PAGES_FILE" to "/does/not/exist")).webViewLimits)
+    }
+
+    @Test
     fun `bad browser service settings stop the start`() {
         val url = "MIHON_WEBVIEW_URL" to "http://webview:9222"
         assertFailsWith<IllegalStateException> { AppConfig.fromEnv(mapOf("MIHON_WEBVIEW_URL" to "webview:9222")) }

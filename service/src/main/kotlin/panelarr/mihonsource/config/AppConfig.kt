@@ -37,6 +37,8 @@ data class AppConfig(
     val jobHistory: Int = DEFAULT_JOB_HISTORY,
     /** The optional browser service for WebView sources. Null means off. */
     val webView: WebViewConfig? = null,
+    /** The limits a browser set at runtime gets. */
+    val webViewLimits: WebViewLimits = webView?.limits ?: WebViewLimits(),
 ) {
     companion object {
         const val DEFAULT_PORT = 8902
@@ -119,6 +121,7 @@ data class AppConfig(
             fun number(name: String): Long? = value(name)?.let { raw -> raw.toLongOrNull() ?: error("$name must be a number, got '$raw'") }
 
             val port = number("MIHON_PORT")?.toInt()
+            val webView = WebViewConfig.fromEnv(::value)
             return AppConfig(
                 dataDir = Path.of(value("MIHON_DATA_DIR") ?: "/data").toAbsolutePath().normalize(),
                 host = value("MIHON_HOST") ?: "0.0.0.0",
@@ -135,7 +138,8 @@ data class AppConfig(
                 cacheTtls = cacheTtls(::value),
                 cacheMaxBytes = (number("MIHON_CACHE_MAX_MB") ?: DEFAULT_CACHE_MB) * MB,
                 jobHistory = number("MIHON_JOB_HISTORY")?.toInt() ?: DEFAULT_JOB_HISTORY,
-                webView = WebViewConfig.fromEnv(::value),
+                webView = webView,
+                webViewLimits = WebViewLimits.fromEnv(webView, ::value),
             )
         }
     }

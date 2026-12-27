@@ -90,7 +90,8 @@ class CdpWebViewTest {
     ): WebView {
         val config = WebViewConfig(url, loadTimeout = Duration.ofSeconds(5))
         val browser = CdpBrowser(config).also { browsers += it }
-        AndroidHost.webViewProvider = WebViewProvider { CdpWebView(it, browser, "test-${it.hashCode()}", config.loadTimeout, idleLimit) }
+        AndroidHost.webViewProvider =
+            WebViewProvider { CdpWebView(it, { browser }, "test-${it.hashCode()}", config.loadTimeout, idleLimit) }
         return WebView(AndroidHost.application)
     }
 

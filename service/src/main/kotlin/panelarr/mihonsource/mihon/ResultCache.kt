@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
  * A caller can bypass it (`Cache-Control: no-cache`, or `refresh` on requests that
  * have it, which callers leave out of the key); the fresh result then replaces the
  * cached one. Everything for a source is dropped when its settings, network profile or
- * extension change.
+ * extension change, or the browser service does.
  */
 class ResultCache(
     private val ttls: Map<Kind, Duration>,

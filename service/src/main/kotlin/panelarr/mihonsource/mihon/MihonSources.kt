@@ -25,6 +25,7 @@ import panelarr.source.v1.SourceHealthStatus
 import panelarr.source.v1.source
 import panelarr.source.v1.sourceHealth
 import java.time.Duration
+import java.time.Instant
 import panelarr.source.v1.Source as ProtoSource
 
 /** Looks up loaded Mihon sources and runs calls into them with a timeout and error mapping. */
@@ -32,7 +33,7 @@ class MihonSources(
     private val extensions: ExtensionManager,
     private val metrics: Metrics? = null,
     private val callTimeout: Duration = Duration.ofMinutes(2),
-    private val webViewConfigured: Boolean = false,
+    private val browser: BrowserState = BrowserState.Fixed(configured = false),
 ) {
     /** Last health check per source, set once health checking is wired up. */
     @Volatile
@@ -40,18 +41,25 @@ class MihonSources(
 
     /**
      * Why a source's WebView couldn't reach the browser service at or after a `System.nanoTime`
-     * instant, or null. Set when a browser is configured; its failures become `WEBVIEW_UNAVAILABLE`.
+     * instant, or null. Such failures become `WEBVIEW_UNAVAILABLE`.
      */
     @Volatile
     var webViewOutage: (sourceId: Long, sinceNanos: Long) -> String? = { _, _ -> null }
 
     /**
-     * Why a source's WebView was refused at or after a `System.nanoTime` instant, or null: no
-     * browser is configured, or nobody could tell which source the view worked for. Asking
-     * again gets the same answer.
+     * Why a source's WebView was refused at or after a `System.nanoTime` instant though there
+     * is a browser, or null: nobody could tell which source the view worked for. Asking again
+     * gets the same answer.
      */
     @Volatile
     var webViewRefusal: (sourceId: Long, sinceNanos: Long) -> String? = { _, _ -> null }
+
+    /**
+     * Says so when a source's WebView was refused at or after a `System.nanoTime` instant as
+     * no browser was configured, else null. Asking again gets the same answer until one is.
+     */
+    @Volatile
+    var webViewMissing: (sourceId: Long, sinceNanos: Long) -> String? = { _, _ -> null }
 
     /** Whether scheduled checks are on for a source, set once health checking is wired up. */
     @Volatile
@@ -132,22 +140,30 @@ class MihonSources(
      * A refusal also leaves alone what may well succeed next time or already has its answer. A
      * wait the extension gave up on is most likely for the view it never got, but when the
      * whole call runs out of time, a slow site can't be ruled out.
+     *
+     * When the browser was changed, turned on or turned off during the call, that is why its
+     * WebView didn't work, and the next call may well: it's retryable, unlike a missing browser.
      */
     private fun webViewFailure(
         sourceId: Long,
         started: Long,
         error: Throwable,
     ): StatusException? {
-        if (SourceErrors.siteAnswered(error)) return null
-        // A call that never reached the source has no WebView to blame.
-        if (error is StatusException && SourceErrors.isTitleBusy(error)) return null
-        webViewOutage(sourceId, started)?.let { return SourceErrors.webViewUnavailable(it) }
+        // A call that never reached the source has no WebView to blame either.
+        if (SourceErrors.siteAnswered(error) || (error is StatusException && SourceErrors.isTitleBusy(error))) return null
+        webViewOutage(sourceId, started)?.let {
+            return if (browser.changedSince(started)) SourceErrors.webViewChanged() else SourceErrors.webViewUnavailable(it)
+        }
         // Extensions also try a WebView they can do without: then the network failing is still the reason.
         if (SourceErrors.transportFailed(error) || SourceErrors.alreadyDefinite(error)) return null
         // The extension's own withTimeout throws the same type, but before the call's time is up.
         if (error is TimeoutCancellationException && System.nanoTime() - started >= callTimeout.toNanos()) return null
-        // With a browser, the only refusal is a view whose source can't be told.
-        return webViewRefusal(sourceId, started)?.let { SourceErrors.webViewRefused(it, sourceUnknown = webViewConfigured) }
+        val missing = webViewMissing(sourceId, started)
+        return when {
+            missing == null -> webViewRefusal(sourceId, started)?.let { SourceErrors.webViewRefused(it, sourceUnknown = true) }
+            browser.changedSince(started) -> SourceErrors.webViewChanged()
+            else -> SourceErrors.webViewRefused(missing, sourceUnknown = false)
+        }
     }
 
     fun toProto(source: MihonSource): ProtoSource =
@@ -162,8 +178,7 @@ class MihonSources(
             compatIds += Mapping.compatIds(source.id)
             val enabled = checksEnabled(source.id)
             if (!enabled) health = sourceHealth { checksDisabled = true }
-            // A stored "needs a browser" result is out of date once one is configured.
-            healthOf(source.id)?.takeUnless { webViewConfigured && it.reason == SourceProber.NEEDS_WEBVIEW }?.let { last ->
+            healthOf(source.id)?.takeUnless(::outdated)?.let { last ->
                 health =
                     sourceHealth {
                         checksDisabled = !enabled
@@ -184,7 +199,7 @@ class MihonSources(
                                             NANOS_PER_MILLI
                                     ).toInt(),
                                 ).build()
-                        val at = java.time.Instant.parse(last.checkedAt)
+                        val at = Instant.parse(last.checkedAt)
                         checkedAt =
                             com.google.protobuf.Timestamp
                                 .newBuilder()
@@ -193,6 +208,14 @@ class MihonSources(
                                 .build()
                     }
             }
+        }
+
+    /** Whether a stored result is about the browser as it no longer is: missing then, or another one that was unreachable. */
+    private fun outdated(health: SourceHealthService.Health): Boolean =
+        when (health.reason) {
+            SourceProber.NEEDS_WEBVIEW -> browser.configured
+            SourceErrors.WEBVIEW_UNAVAILABLE -> browser.changedAt?.isAfter(Instant.parse(health.checkedAt)) ?: false
+            else -> false
         }
 
     private fun capabilities(source: MihonSource): List<SourceCapability> =
@@ -208,7 +231,7 @@ class MihonSources(
             if (source.resolvable) add(SourceCapability.SOURCE_CAPABILITY_RESOLVE_URL)
             if (source.configurable) add(SourceCapability.SOURCE_CAPABILITY_SETTINGS)
             // A need the service can't meet: with a browser configured, the source is like any other.
-            if (source.needsWebView && !webViewConfigured) add(SourceCapability.SOURCE_CAPABILITY_NEEDS_WEBVIEW)
+            if (source.needsWebView && !browser.configured) add(SourceCapability.SOURCE_CAPABILITY_NEEDS_WEBVIEW)
             if (rating(source.extension) == ContentRating.CONTENT_RATING_NSFW) add(SourceCapability.SOURCE_CAPABILITY_NSFW)
         }
 

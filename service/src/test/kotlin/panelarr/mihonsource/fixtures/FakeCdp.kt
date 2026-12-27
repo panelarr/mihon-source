@@ -19,6 +19,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -51,6 +52,7 @@ class FakeCdp : AutoCloseable {
     private val server = MockWebServer()
     private val sockets = CopyOnWriteArrayList<WebSocket>()
     private val ids = AtomicInteger()
+    private val lastSeen = ConcurrentHashMap<WebSocket, Pair<String, Long>>()
 
     val commands = CopyOnWriteArrayList<Command>()
 
@@ -59,6 +61,16 @@ class FakeCdp : AutoCloseable {
     val targets: MutableSet<String> = ConcurrentHashMap.newKeySet()
     val contexts: MutableSet<String> = ConcurrentHashMap.newKeySet()
     val connections = AtomicInteger()
+
+    /** Connections open now. */
+    val openConnections: Int get() = sockets.size
+
+    /** What each open connection did last and when, for the message of a test that finds one left. */
+    fun describeConnections(): String =
+        sockets.joinToString { socket ->
+            val (what, at) = lastSeen[socket] ?: return@joinToString "unknown"
+            "$what ${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - at)} ms ago"
+        }
 
     /** When false, the WebSocket path answers 503, as a browser that's starting up might. */
     @Volatile var accepting = true
@@ -213,6 +225,7 @@ class FakeCdp : AutoCloseable {
             webSocket: WebSocket,
             response: Response,
         ) {
+            lastSeen[webSocket] = "opened" to System.nanoTime()
             sockets += webSocket
             connections.incrementAndGet()
         }
@@ -229,6 +242,7 @@ class FakeCdp : AutoCloseable {
                     (message["sessionId"] as? JsonPrimitive)?.content,
                 )
             commands += command
+            lastSeen[webSocket] = command.method to System.nanoTime()
             val id = message.getValue("id").jsonPrimitive.long
             val answer = handler(command) ?: defaultAnswer(command)
             val reply: JsonElement =

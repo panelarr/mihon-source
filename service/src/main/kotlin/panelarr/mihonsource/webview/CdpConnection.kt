@@ -111,9 +111,10 @@ class CdpConnection private constructor() : WebSocketListener() {
         }
     }
 
-    fun close() {
+    /** Closes the socket; commands still waiting fail with [reason]. */
+    fun close(reason: WebViewUnavailableException = WebViewUnavailableException("connection to the browser closed")) {
         if (::socket.isInitialized) socket.close(NORMAL_CLOSURE, null)
-        fail(WebViewUnavailableException("connection to the browser closed"))
+        fail(reason)
     }
 
     override fun onOpen(
