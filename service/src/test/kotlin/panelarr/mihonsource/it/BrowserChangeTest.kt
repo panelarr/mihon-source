@@ -24,6 +24,7 @@ import panelarr.mihon.v1.CheckStep
 import panelarr.mihon.v1.checkSourcesRequest
 import panelarr.mihon.v1.getBrowserRequest
 import panelarr.mihon.v1.testBrowserRequest
+import panelarr.mihonsource.compat.AndroidHost
 import panelarr.mihonsource.config.WebViewConfig
 import panelarr.mihonsource.fixtures.FakeCdp
 import panelarr.mihonsource.fixtures.TestExtensions
@@ -178,7 +179,11 @@ class BrowserChangeTest {
         return running
     }
 
+    /** Whether `CookieManager` is kept in each source's own jar, as it is only while there's a browser. */
+    private fun cookiesPerSource() = AndroidHost.cookieStores!!.active()
+
     private fun assertOff() {
+        assertFalse(cookiesPerSource())
         assertContains(source().capabilitiesList, SourceCapability.SOURCE_CAPABILITY_NEEDS_WEBVIEW)
         assertEquals(HealthStatus.HEALTH_STATUS_SERVING, health())
         assertFalse("mihon_webview_up" in metrics())
@@ -197,6 +202,7 @@ class BrowserChangeTest {
         assertEquals("NEEDS_WEBVIEW", source().health.reason)
 
         service.app.browsers.apply(a.url)
+        assertTrue(cookiesPerSource())
         assertFalse(SourceCapability.SOURCE_CAPABILITY_NEEDS_WEBVIEW in source().capabilitiesList)
         assertFalse(source().hasHealth(), "the stored result is about a missing browser")
         assertEquals(HealthStatus.HEALTH_STATUS_SERVING, health())

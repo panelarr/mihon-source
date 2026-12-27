@@ -10,6 +10,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import okhttp3.Dns
@@ -118,6 +119,30 @@ class CdpBrowserTest {
         runBlocking {
             fake.accepting = false
             assertFailsWith<WebViewUnavailableException> { browser().connection() }
+        }
+
+    @Test
+    fun `a connection that opens during a close isn't kept`() =
+        runBlocking {
+            lateinit var browser: CdpBrowser
+            val closesMidway =
+                CdpBrowser
+                    .defaultClient()
+                    .newBuilder()
+                    .addInterceptor { chain ->
+                        // The close comes while the WebSocket is being opened.
+                        if (chain
+                                .request()
+                                .url.encodedPath
+                                .startsWith("/devtools/")
+                        ) {
+                            browser.close()
+                        }
+                        chain.proceed(chain.request())
+                    }.build()
+            browser = browser(http = closesMidway)
+            assertFailsWith<WebViewUnavailableException> { browser.connection() }
+            withTimeout(WAIT_MILLIS) { while (fake.connections.get() != 1 || fake.openConnections != 0) delay(5) }
         }
 
     @Test
@@ -466,4 +491,8 @@ class CdpBrowserTest {
             assertContains(metrics.scrape(), "mihon_webview_pages_open 0.0")
             assertContains(metrics.scrape(), "mihon_webview_up 1.0")
         }
+
+    private companion object {
+        const val WAIT_MILLIS = 15_000L
+    }
 }

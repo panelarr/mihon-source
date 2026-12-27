@@ -472,7 +472,10 @@ class BrowserHolderTest {
         assertEquals("finished http://site.example/", seen.next())
         view.stopLoading()
         eventually("the load was stopped") { a.sent("Page.stopLoading").isNotEmpty() }
+        val changed = System.nanoTime()
         holder.apply(null).awaitEnd()
+        // The view may note why its page ended only after the browser is let go of.
+        eventually("the page's end is noted") { provider.outages.since(1, changed) != null }
 
         val started = System.nanoTime()
         view.loadUrl("http://site.example/off")
@@ -572,9 +575,13 @@ class BrowserHolderTest {
             val (view, seen) = view()
             view.loadUrl("http://site.example/")
             silent.accept().use {
+                val changed = System.nanoTime()
                 val done = holder.apply(null)
                 assertContains(seen.next(), "changed or turned off")
                 done.awaitEnd()
+                // At once: left alone, the attempt would run until it timed out.
+                val took = Duration.ofNanos(System.nanoTime() - changed)
+                assertTrue(took < CdpBrowser.CONNECT_TIMEOUT.minusSeconds(2), "the attempt wasn't given up: took $took")
                 assertFalse("kind=\"connect\"" in metrics.scrape(), "giving up isn't the browser's failure")
             }
         }
