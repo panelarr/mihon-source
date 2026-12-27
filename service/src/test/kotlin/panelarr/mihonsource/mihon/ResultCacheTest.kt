@@ -3,8 +3,11 @@
 package panelarr.mihonsource.mihon
 
 import io.grpc.Context
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import panelarr.source.v1.PopularRequest
@@ -70,6 +73,27 @@ class ResultCacheTest {
                     }.awaitAll()
             assertEquals(1, loads.get())
             assertEquals(5, results.count { it.seriesList.single().key == "slow" })
+        }
+
+    @Test
+    fun `a cancelled load doesn't cancel the calls that joined it`() =
+        runBlocking {
+            val cache = cache()
+            val never = CompletableDeferred<Unit>()
+            val first =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    cache.get(1, "popular", ResultCache.Kind.LIST, request(1)) {
+                        never.await()
+                        popularResponse {}
+                    }
+                }
+            val joined = (1..2).map { async(start = CoroutineStart.UNDISPATCHED) { cache.popular(1) } }
+            first.cancelAndJoin()
+            assertEquals(
+                listOf("s1", "s1"),
+                joined.awaitAll().map { it.seriesList.single().key },
+            )
+            assertEquals(1, loads.get())
         }
 
     @Test
