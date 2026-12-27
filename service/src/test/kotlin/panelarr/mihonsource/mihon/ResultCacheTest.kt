@@ -3,13 +3,17 @@
 package panelarr.mihonsource.mihon
 
 import io.grpc.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import panelarr.source.v1.PopularRequest
 import panelarr.source.v1.PopularResponse
 import panelarr.source.v1.popularRequest
@@ -20,6 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 
 class ResultCacheTest {
     private var clock = 0L
@@ -93,6 +98,51 @@ class ResultCacheTest {
                 listOf("s1", "s1"),
                 joined.awaitAll().map { it.seriesList.single().key },
             )
+            assertEquals(1, loads.get())
+        }
+
+    @Test
+    fun `a caller that takes over never finds the cancelled load again`() =
+        runBlocking(Dispatchers.Default) {
+            val cache = cache()
+            val started = CompletableDeferred<Unit>()
+            val first =
+                async {
+                    cache.get(1, "popular", ResultCache.Kind.LIST, request(1)) {
+                        started.complete(Unit)
+                        awaitCancellation()
+                    }
+                }
+            started.await()
+            // Unconfined: it takes over inside the first caller's completion of the shared load,
+            // before anything that comes after it there.
+            val joined = async(Dispatchers.Unconfined) { cache.popular(1) }
+
+            first.cancel()
+
+            assertEquals("s1", withTimeout(5_000) { joined.await() }.seriesList.single().key)
+        }
+
+    @Test
+    fun `a load that cancels itself fails for all who joined it`() =
+        runBlocking {
+            val cache = cache()
+            val fail = CompletableDeferred<Unit>()
+            val callers =
+                (1..5).map {
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        runCatching {
+                            cache.get<PopularResponse>(1, "popular", ResultCache.Kind.LIST, request(1)) {
+                                loads.incrementAndGet()
+                                fail.await()
+                                throw CancellationException("the extension's own")
+                            }
+                        }.exceptionOrNull()
+                    }
+                }
+            fail.complete(Unit)
+
+            callers.awaitAll().forEach { assertEquals("the extension's own", assertIs<CancellationException>(it).message) }
             assertEquals(1, loads.get())
         }
 

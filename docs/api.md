@@ -111,7 +111,7 @@ curl -H "Authorization: Bearer $KEY" "localhost:8902/v1/sources/$SOURCE/pages?ch
 
 ## Checking sources
 
-`CheckSources` (`POST /v1/admin/checks`, admin scope) runs checks now, on chosen sources or all of them. Steps: `POPULAR` (the default), `LATEST`, `SEARCH` (with `searchQuery`, or the first popular title), `DETAILS`, `CHAPTERS`, `PAGES`, `IMAGE`. Each step feeds the next (a series from the list, its last chapter, that chapter's first page), and steps a requested one needs are added. Each step reports `ok`, `skipped`, the error `reason`, a `detail` such as "20 series", and its duration.
+`CheckSources` (`POST /v1/admin/checks`, admin scope) runs checks now, on chosen sources or all of them. Steps: `POPULAR` (the default), `LATEST`, `SEARCH` (with `searchQuery`, or the first popular title), `DETAILS`, `CHAPTERS`, `PAGES`, `IMAGE`. Each step feeds the next (a series from the list, its last chapter, that chapter's first page), and steps a requested one needs are added. Each step reports `ok`, `skipped`, the error `reason`, a `detail` such as "20 series", and its duration. A step whose time ran out behind another call for the same title is `skipped`, not failed.
 
 ```sh
 curl -H "Authorization: Bearer $ADMIN" -X POST localhost:8902/v1/admin/checks \
@@ -175,7 +175,7 @@ curl -H "Authorization: Bearer $ADMIN" -X POST localhost:8902/v1/admin/job-runs/
 
 ## Errors
 
-Failures use gRPC status codes. When the source (not the request) is the problem, the status carries a `google.rpc.ErrorInfo` with domain `source.panelarr` and one of these reasons:
+Failures use gRPC status codes. Calls for one title of one source run one after another, as extensions may refuse to work on a title twice at once; a call whose time runs out while it waits its turn fails with `ABORTED` (HTTP 409) and no reason, and can be retried. When the source (not the request) is the problem, the status carries a `google.rpc.ErrorInfo` with domain `source.panelarr` and one of these reasons:
 
 | Reason | Meaning | gRPC | HTTP |
 |---|---|---|---|

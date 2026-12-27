@@ -153,15 +153,28 @@ class SourceProber(
                 try {
                     StepOutcome(step, ok = true, duration = since(started), detail = block())
                 } catch (e: StatusException) {
-                    val needsBrowser = source.needsWebView && !webViewConfigured
-                    StepOutcome(
-                        step,
-                        ok = false,
-                        reason = if (needsBrowser) NEEDS_WEBVIEW else SourceErrors.outcome(e),
-                        message = if (needsBrowser) "$WEBVIEW_HINT (${e.status.description})" else e.status.description,
-                        duration = since(started),
-                    )
+                    failed(step, e, since(started))
                 }
+        }
+
+        private fun failed(
+            step: CheckStepKind,
+            error: StatusException,
+            duration: Duration,
+        ): StepOutcome {
+            val message = error.status.description
+            // The source was never asked, so it hasn't failed.
+            if (SourceErrors.isTitleBusy(error)) {
+                return StepOutcome(step, ok = false, skipped = true, message = message, duration = duration)
+            }
+            val needsBrowser = source.needsWebView && !webViewConfigured
+            return StepOutcome(
+                step,
+                ok = false,
+                reason = if (needsBrowser) NEEDS_WEBVIEW else SourceErrors.outcome(error),
+                message = if (needsBrowser) "$WEBVIEW_HINT ($message)" else message,
+                duration = duration,
+            )
         }
     }
 
