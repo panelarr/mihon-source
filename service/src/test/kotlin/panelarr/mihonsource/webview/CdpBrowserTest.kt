@@ -252,6 +252,11 @@ class CdpBrowserTest {
                 val navigation = launch { page.navigate("http://site.example/") }
                 delay(200)
                 assertFalse(navigation.isCompleted, "returned before the load event")
+                // The page before still loading: its load event isn't this navigation's.
+                fake.emit("Page.loadEventFired", sessionId = page.sessionId)
+                delay(200)
+                assertFalse(navigation.isCompleted, "took the load event of the page before")
+                fake.emit("Page.frameNavigated", mainFrame(), page.sessionId)
                 fake.emit("Page.loadEventFired", sessionId = page.sessionId)
                 navigation.join()
                 loaded.complete(Unit)
@@ -268,9 +273,38 @@ class CdpBrowserTest {
             browser.withPage { page ->
                 val navigation = async { runCatching { page.navigate("http://site.example/") } }
                 delay(100)
+                fake.emit("Page.frameNavigated", mainFrame(), page.sessionId)
                 fake.emit("Page.loadEventFired", sessionId = "someone-else")
                 assertTrue(navigation.await().exceptionOrNull() is CdpTimeoutException)
             }
+        }
+
+    @Test
+    fun `a load that was over before the navigation was answered still counts`() =
+        runBlocking {
+            fake.after = { emptyList() }
+            fake.handler = { command ->
+                if (command.method == "Page.navigate") {
+                    fake.emit("Page.frameNavigated", mainFrame("mine"), command.sessionId)
+                    fake.emit("Page.loadEventFired", sessionId = command.sessionId)
+                    FakeCdp.Result(buildJsonObject { put("loaderId", JsonPrimitive("mine")) })
+                } else {
+                    null
+                }
+            }
+            browser(loadTimeout = Duration.ofSeconds(5)).withPage { assertTrue(it.navigate("http://site.example/")) }
+        }
+
+    private fun mainFrame(loaderId: String? = null) =
+        buildJsonObject {
+            put(
+                "frame",
+                buildJsonObject {
+                    put("id", JsonPrimitive("frame"))
+                    put("url", JsonPrimitive("http://site.example/"))
+                    loaderId?.let { put("loaderId", JsonPrimitive(it)) }
+                },
+            )
         }
 
     @Test

@@ -180,6 +180,18 @@ class LoadAnswerTest {
         assertNothingMore()
     }
 
+    // Takes as long as a command may: half a minute.
+    @Test
+    fun `a load is answered once when the browser doesn't answer for its cookies`() {
+        loadAllBut()
+        fake.handler = { if (it.method == "Network.getCookies") FakeCdp.Ignore else null }
+
+        webView().loadUrl(URL)
+
+        assertEquals("finished $URL", seen.poll(45, TimeUnit.SECONDS))
+        assertNothingMore()
+    }
+
     @Test
     fun `what is asked for from inside a failed load's callback is served`() {
         loadAllBut(held = URL)

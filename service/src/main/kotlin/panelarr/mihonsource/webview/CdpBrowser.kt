@@ -82,7 +82,13 @@ class CdpBrowser(
 
     /** Without a client given, one is made here, and shut down again by [close]. */
     private val ownsClient = http == null
-    private val http: OkHttpClient = http ?: defaultClient()
+    private val http: OkHttpClient =
+        (http ?: defaultClient())
+            .newBuilder()
+            // Another place is never taken for the browser: its address is the one that was configured.
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
     private val scheme = config.url.substringBefore(':').lowercase()
 
     /** The configured URL, as http(s) (OkHttp's URLs only know those). */

@@ -179,7 +179,9 @@ class CdpConnection private constructor() : WebSocketListener() {
         t: Throwable,
         response: Response?,
     ) {
-        val error = WebViewUnavailableException("connection to the browser failed: ${t.message ?: t.javaClass.simpleName}", t)
+        val error =
+            response?.code?.takeIf { it in REDIRECTS }?.let(::redirected)
+                ?: WebViewUnavailableException("connection to the browser failed: ${t.message ?: t.javaClass.simpleName}", t)
         opened.completeExceptionally(error)
         fail(error)
     }

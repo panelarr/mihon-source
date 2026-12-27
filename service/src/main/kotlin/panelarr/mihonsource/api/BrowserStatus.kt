@@ -47,20 +47,14 @@ internal suspend fun browserStatus(settings: BrowserSettings): Browser {
 
 /**
  * Tries the browser at [url] and keeps nothing of it. It connects to that address only
- * (a redirect isn't followed), and says no more than whether it works, or why not.
+ * (as [CdpBrowser] always does), and says no more than whether it works, or why not.
  */
 internal suspend fun runAddressTest(
     url: String,
     limits: WebViewLimits,
 ): TestBrowserResponse {
     val config = limits.at(BrowserAddress.require(url))
-    val http =
-        CdpBrowser
-            .defaultClient()
-            .newBuilder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .build()
+    val http = CdpBrowser.defaultClient()
     try {
         val result = CdpBrowser(config, http).use { it.test() }
         return testBrowserResponse {

@@ -215,6 +215,45 @@ internal class CdpWebView(
         val browser: CdpBrowser?,
     )
 
+    /** A [Load] whose navigation the browser was sent: what the load events after it are weighed against. */
+    private class Sent(
+        val load: Load,
+    ) {
+        /** What the main frame showed since. Only the thread that delivers events writes it. */
+        val documents = MainFrameDocuments()
+
+        /** What became of the navigation; completed however it ends. */
+        val answer = CompletableDeferred<Answer>()
+    }
+
+    /** [loaderId] is the new document's, or null within the same document or when it [failed] without one. */
+    private data class Answer(
+        val loaderId: String?,
+        val failed: Boolean = false,
+    )
+
+    /** A page event, with the navigation sent last before it and what the main frame had shown since. */
+    private class Heard(
+        val event: CdpEvent,
+        private val sent: Sent?,
+        private val shown: Set<String>,
+    ) {
+        /**
+         * Runs [block] for a load event, with the load it answers, unless it's the page's before: after a
+         * navigation to a new document, one counts only once the main frame has shown that document.
+         * When the navigation came to nothing, whatever the page showed since is its own doing.
+         */
+        suspend fun ifNotStale(block: suspend (Load?) -> Unit) {
+            val sent = sent ?: return block(null)
+            // The answer says which document the navigation makes; the event may be here before it.
+            val answer = sent.answer.await()
+            when {
+                !answer.failed && (answer.loaderId == null || answer.loaderId in shown) -> block(sent.load)
+                answer.failed && shown.isNotEmpty() -> block(null)
+            }
+        }
+    }
+
     /** One navigation of a [Load]: a token of its own, as a reload queues the same load again. */
     private class Navigation(
         val load: Load,
@@ -506,10 +545,10 @@ internal class CdpWebView(
         private val loading = AtomicReference<Load?>()
 
         /**
-         * The load whose navigation the browser was sent last: the one a load event can answer.
-         * A late event of the page before it must not answer a load that is still being prepared.
+         * The navigation the browser was sent last: the load a load event can answer. A late event of
+         * the page before must not answer it, nor a load that is still being prepared.
          */
-        @Volatile private var navigated: Load? = null
+        @Volatile private var navigated: Sent? = null
 
         private val pendingNavigation = AtomicReference<Navigation?>()
         private val inFlight = AtomicInteger()
@@ -542,7 +581,7 @@ internal class CdpWebView(
             turn: HostGates.Turn?,
         ): Load? =
             coroutineScope {
-                val events = Channel<Pair<CdpEvent, Load?>>(Channel.UNLIMITED)
+                val events = Channel<Heard>(Channel.UNLIMITED)
                 val handle = listen(this, events)
                 val left: Load?
                 try {
@@ -566,7 +605,7 @@ internal class CdpWebView(
          */
         private fun listen(
             session: CoroutineScope,
-            events: Channel<Pair<CdpEvent, Load?>>,
+            events: Channel<Heard>,
         ): AutoCloseable =
             page.onEvent { event ->
                 when (event.method) {
@@ -596,18 +635,21 @@ internal class CdpWebView(
                     }
 
                     "Page.frameNavigated", "Page.loadEventFired" -> {
-                        events.trySend(event to navigated)
+                        val sent = navigated
+                        sent?.documents?.see(event)
+                        events.trySend(Heard(event, sent, sent?.documents?.shown.orEmpty()))
                     }
                 }
             }
 
-        private suspend fun pageEvents(events: Channel<Pair<CdpEvent, Load?>>) {
-            for ((event, load) in events) {
+        private suspend fun pageEvents(events: Channel<Heard>) {
+            for (heard in events) {
+                val event = heard.event
                 // The page isn't idle while it has an event to answer: reading a title may take the whole load timeout.
                 inFlight.incrementAndGet()
                 try {
                     guarded(event.method) {
-                        if (event.method == "Page.frameNavigated") onFrameNavigated(event.params) else onLoaded(load)
+                        if (event.method == "Page.frameNavigated") onFrameNavigated(event.params) else heard.ifNotStale { onLoaded(it) }
                     }
                 } catch (e: WebViewUnavailableException) {
                     throw e
@@ -745,6 +787,7 @@ internal class CdpWebView(
             originalUrl = load.url
             progress = 0
             var navigation: Navigation? = null
+            var sent: Sent? = null
             try {
                 applySettings(load.url)
                 if (!fetchEnabled && needsFetch(load)) {
@@ -760,9 +803,10 @@ internal class CdpWebView(
                 if (isHttp(load.url)) binding.cookies?.push(page, load.url) ?: WebViewCookies.push(page, load.url)
                 navigation = Navigation(load)
                 pendingNavigation.set(navigation)
-                navigated = load
+                val next = Sent(load).also { sent = it }
+                navigated = next
                 // Without a new document no load event answers it.
-                if (!page.navigate(load.url)) loading.compareAndSet(load, null)
+                if (!page.navigate(load.url) { next.answer.complete(Answer(it)) }) loading.compareAndSet(load, null)
                 // Before the next load of this host starts: it should find what this one earned.
                 binding.cookies?.pullQuietly(page)
             } catch (e: CdpLoadException) {
@@ -774,6 +818,8 @@ internal class CdpWebView(
             } catch (e: CdpProtocolException) {
                 failed(load, WebViewClient.ERROR_UNKNOWN, e.message.orEmpty())
             } finally {
+                // No effect once the browser answered.
+                sent?.answer?.complete(Answer(loaderId = null, failed = true))
                 // Only this load's: a load that replaced it may have set its own already.
                 navigation?.let { pendingNavigation.compareAndSet(it, null) }
                 touch()

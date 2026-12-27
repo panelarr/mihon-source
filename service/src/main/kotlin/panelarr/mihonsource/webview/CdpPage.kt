@@ -9,6 +9,23 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * The documents a page's main frame has shown, by their loader, as its events tell them.
+ * Events come one at a time; [shown] is a copy safe to keep.
+ */
+internal class MainFrameDocuments {
+    var shown: Set<String> = emptySet()
+        private set
+
+    fun see(event: CdpEvent) {
+        if (event.method != "Page.frameNavigated") return
+        val frame = event.params["frame"] as? JsonObject ?: return
+        if (frame.string("parentId") != null) return
+        frame.string("loaderId")?.let { shown = shown + it }
+    }
+}
 
 /**
  * One browser tab, attached as a flat session on a [CdpConnection]. Pages are opened and
@@ -50,12 +67,31 @@ class CdpPage internal constructor(
      * Fails with [CdpLoadException] when the browser can't load it and with
      * [CdpTimeoutException] when it takes too long (the load is stopped then), and with
      * [WebViewUnavailableException] as soon as the connection drops. False for a navigation
-     * within the same document, which has no load event.
+     * within the same document, which has no load event. A load event counts only once the
+     * main frame has shown the navigation's document: before that it's the page's before.
+     * [answered] is told the browser's answer to the navigation, before any waiting: the new
+     * document's loader, or null within the same document.
      */
-    suspend fun navigate(url: String): Boolean {
+    suspend fun navigate(
+        url: String,
+        answered: (loaderId: String?) -> Unit = {},
+    ): Boolean {
         var newDocument = false
         val loadFired = CompletableDeferred<Unit>()
-        val handle = onEvent { if (it.method == LOAD_EVENT) loadFired.complete(Unit) }
+        val documents = MainFrameDocuments()
+        val loader = AtomicReference<String?>()
+        // The documents shown by the time of the latest load event. It and the loader are each set
+        // before the other is read, so whichever comes last sees both.
+        val loadedDocuments = AtomicReference(emptySet<String>())
+        val complete = { if (loader.get() in loadedDocuments.get()) loadFired.complete(Unit) }
+        val handle =
+            onEvent {
+                documents.see(it)
+                if (it.method == LOAD_EVENT) {
+                    loadedDocuments.set(documents.shown)
+                    complete()
+                }
+            }
         // No load event follows a dropped connection.
         val dropped = connection.closed.invokeOnCompletion { loadFired.completeExceptionally(connection.closedError()) }
         try {
@@ -65,10 +101,16 @@ class CdpPage internal constructor(
                     // so the load is stopped below instead of the send failing on its own.
                     val result =
                         send("Page.navigate", buildJsonObject { put("url", JsonPrimitive(url)) }, loadTimeout.plus(STOP_TIMEOUT))
+                    val loaderId = result.string("loaderId")
                     result.string("errorText")?.let { throw CdpLoadException("the page didn't load: $it") }
+                    answered(loaderId)
                     // Without a loader the navigation stayed in the same document: no load event follows.
-                    newDocument = result.string("loaderId") != null
-                    if (newDocument) loadFired.await()
+                    if (loaderId != null) {
+                        newDocument = true
+                        loader.set(loaderId)
+                        complete()
+                        loadFired.await()
+                    }
                 }
             if (done == null) {
                 runCatching { send("Page.stopLoading", timeout = STOP_TIMEOUT) }
