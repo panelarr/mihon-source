@@ -16,6 +16,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancelChildren
@@ -23,7 +24,6 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ChannelResult
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
@@ -124,11 +124,13 @@ class CdpWebViewProvider(
  * The page opens on the first command and closes on [destroy]. A view left idle for
  * [idleLimit] gives its page back; the next command opens a fresh one.
  *
- * **A change of browser.** The view asks for the browser each time it needs a page, and holds
- * on to that one ([CdpBrowser.hold]) until the page closes. When the browser is replaced or
- * turned off meanwhile, everything asked of the page fails at once, the load it shows
- * included, as whatever the extension still waits for from it never comes. What the extension
- * asks next goes to the new browser, or fails when there is none.
+ * **A change of browser.** Each command belongs to the browser that was in use when the
+ * extension asked for it ([queue] decides that, nothing else does). Only a page of that browser
+ * serves it, and it never fails for what happened to another one. The page holds on to its browser
+ * ([CdpBrowser.hold]) until it closes. When the browser is replaced or turned off meanwhile,
+ * everything asked of it fails at once, the load the page shows included, as whatever the
+ * extension still waits for from it never comes. What the extension asks next goes to the new
+ * browser, or fails when there is none.
  */
 internal class CdpWebView(
     private val view: WebView,
@@ -136,7 +138,8 @@ internal class CdpWebView(
     private val contextKey: String,
     private val loadTimeout: Duration,
     private val idleLimit: Duration = loadTimeout,
-    private val main: Handler = Handler(Looper.getMainLooper()),
+    /** Runs work on the main looper, later. */
+    private val main: (Runnable) -> Unit = Handler(Looper.getMainLooper())::post,
     /** The source the view works for, or null for none. */
     private val source: Owner? = null,
     /** Whether the view belongs to some source, but nobody can tell which. */
@@ -206,7 +209,7 @@ internal class CdpWebView(
 
     private data object Stop : Command
 
-    /** A command, and the browser in use when the extension asked for it. */
+    /** A command, and the browser in use when the extension asked for it (null for none): the one it belongs to. */
     private class Asked(
         val command: Command,
         val browser: CdpBrowser?,
@@ -226,7 +229,7 @@ internal class CdpWebView(
 
     /**
      * Commands that come before those in [commands]: one a page had just taken when it was taken
-     * away from the view, a load the last page couldn't take, or one asked for after a change of browser.
+     * away from the view, a load the last page couldn't take, or one that belongs to another browser.
      */
     private val backlog = ConcurrentLinkedDeque<Asked>()
     private val commands = Channel<Asked>(Channel.UNLIMITED, onUndeliveredElement = backlog::addLast)
@@ -320,31 +323,34 @@ internal class CdpWebView(
 
     private fun queue(command: Command) {
         if (destroyed) return
-        // Before it's sent: once it is, the load waiting may be this one.
-        if (command is Load || command is Stop) turns.replace(command)
-        commands.trySend(Asked(command, browsers()))
+        // Together, whatever thread asks: so a command of another browser than the last one's tells that this one was replaced.
+        synchronized(commands) {
+            // Before it's sent: once it is, the load waiting may be this one.
+            if (command is Load || command is Stop) turns.replace(command)
+            commands.trySend(Asked(command, browsers()))
+        }
     }
 
     /** Opens a page for the first command and serves commands until destroyed, reopening after idle closes. */
     private suspend fun run() {
         while (true) {
             val first = backlog.pollFirst() ?: commands.receiveCatching().getOrNull() ?: return
-            servePage(first.command)
+            servePage(first)
         }
     }
 
     /**
-     * Opens a page of the browser in use and serves [first] and the commands after it, until the
-     * page has to go. By then everything asked of it is answered, or in the [backlog] for the next page.
+     * Opens a page of the browser [asked] belongs to, and serves it and the commands after it, until
+     * the page has to go. By then everything asked of it is answered, or in the [backlog] for the next page.
      */
-    private suspend fun servePage(first: Command) {
-        var browser: CdpBrowser? = null
+    private suspend fun servePage(asked: Asked) {
+        val first = asked.command
+        val browser = asked.browser
         var turn: HostGates.Turn? = null
         var session: Session? = null
         var binding: Binding? = null
         try {
-            val used = browsers() ?: throw NoBrowserException()
-            browser = used
+            val used = browser ?: throw NoBrowserException()
             val bound = bind()
             binding = bound
             val key = bound.turnKey((first as? Load)?.url)
@@ -353,7 +359,7 @@ internal class CdpWebView(
                     val held = key?.let { turns.await(used.gates, it, first) ?: return@hold null }
                     turn = held
                     used.withPage(bound.contextKey, bound.proxyServer) { page ->
-                        val opened = Session(page, bound, used.gates, first)
+                        val opened = Session(page, bound, used, first)
                         session = opened
                         opened.serve(first, held)
                     }
@@ -363,17 +369,21 @@ internal class CdpWebView(
             throw e
         } catch (e: WebViewException) {
             log.warn("A WebView couldn't use the browser: {}", e.message)
-            // Noted first: the callbacks may end the source's call.
-            val reason = reason(e)
-            if (e is BrowserChangedException) session?.unanswered?.forEach { fail(it, reason) }
-            failPending(first.takeIf { session == null }, browser, reason)
+            val page = session
+            val unanswered =
+                when {
+                    page == null -> listOf(first)
+                    e is BrowserChangedException -> page.unanswered
+                    else -> listOfNotNull(page.running)
+                }
+            failAll(unanswered, browser) { reason(e) }
         } catch (
             @Suppress("TooGenericExceptionCaught") e: Throwable,
         ) {
             // Never let one failure end the view: its later commands would go unanswered for good.
             if (fatal(e)) throw e
             log.error("A WebView's page failed: {}", e.javaClass.name)
-            failPending(first.takeIf { session == null }, browser, "the WebView failed")
+            failAll(listOfNotNull(session.let { if (it == null) first else it.running }), browser) { "the WebView failed" }
         } finally {
             turn?.close()
             // A source's context outlives its views (the browser closes it when idle); a view's own doesn't.
@@ -443,23 +453,27 @@ internal class CdpWebView(
         }
 
     /**
-     * Fails [first] (a session that never opened owes it an answer; one that started has
-     * answered its own commands) and whatever was queued meanwhile. Later commands try again, and
-     * so do those asked for after [used] was replaced: a page can take a while to go, and an
-     * extension may well retry as soon as it hears of the change.
+     * Fails [unanswered], then what else was asked of [browser] by now, in the order it was asked.
+     * What belongs to another browser stays for the next page. All of it is taken before any of it
+     * is told, so what the extension asks for once it hears of these failures is tried again.
      */
-    private fun failPending(
-        first: Command?,
-        used: CdpBrowser?,
-        reason: String,
+    private fun failAll(
+        unanswered: List<Command>,
+        browser: CdpBrowser?,
+        reason: () -> String,
     ) {
-        val current = browsers()
-        first?.let { fail(it, reason) }
+        val failed = unanswered.toMutableList()
         while (true) {
-            val next = backlog.pollFirst() ?: commands.tryReceive().getOrNull() ?: return
-            if (next.browser !== used && next.browser === current) return backlog.addFirst(next)
-            fail(next.command, reason)
+            val next = backlog.pollFirst() ?: commands.tryReceive().getOrNull() ?: break
+            if (next.browser !== browser) {
+                backlog.addFirst(next)
+                break
+            }
+            failed += next.command
         }
+        // Noted after the last of them was asked for, and before the callbacks, which may end the source's call.
+        val why = reason()
+        failed.forEach { fail(it, why) }
     }
 
     /** Tells the extension a command couldn't run: a load reports an error, a script returns null. */
@@ -478,11 +492,12 @@ internal class CdpWebView(
     private inner class Session(
         val page: CdpPage,
         val binding: Binding,
-        private val gates: HostGates,
+        private val browser: CdpBrowser,
         first: Command,
     ) {
-        /** The command being carried out. */
-        @Volatile private var running: Command? = first
+        /** The command being carried out, which the extension still waits for however the page ends. */
+        @Volatile var running: Command? = first
+            private set
 
         /** The load asked for last, until it failed or was stopped: the extension may wait for anything its page does. */
         @Volatile private var shown: Load? = first as? Load
@@ -496,8 +511,8 @@ internal class CdpWebView(
         private var scriptsDisabled: Boolean? = null
         private var runtimeEnabled = false
 
-        /** What the extension still waits for when the page is taken away from it. */
-        val unanswered: List<Command> get() = listOfNotNull(running.takeIf { it !== shown }, shown)
+        /** What the extension still waits for when the page is taken away from it, in the order it was asked. */
+        val unanswered: List<Command> get() = listOfNotNull(shown, running.takeIf { it !== shown })
 
         private val proxyAuth = binding.proxyCredentials?.let(::ProxyAuth)
 
@@ -619,10 +634,11 @@ internal class CdpWebView(
                     continue
                 }
                 val asked = waiting ?: received?.getOrNull() ?: return null
-                // A page that's being taken away is still handed what waits already: leave that for the next one.
-                if (!currentCoroutineContext().isActive) {
+                // Another browser's command came because this one was replaced: this page is about to be taken
+                // away, once everyone heard of the change. One that's being taken away takes no command either.
+                if (asked.browser !== browser || !currentCoroutineContext().isActive) {
                     backlog.addFirst(asked)
-                    currentCoroutineContext().ensureActive()
+                    awaitCancellation()
                 }
                 val command = asked.command
                 touch()
@@ -694,7 +710,7 @@ internal class CdpWebView(
             // When the new settings can't be used, opening another page says why.
             if (!binding.ownContext && runCatching { bind() }.getOrNull()?.sameAs(binding) != true) return false
             val key = binding.turnKey(load.url)
-            val held = turn ?: key?.let { gates.tryEnter(it) ?: return false }
+            val held = turn ?: key?.let { browser.gates.tryEnter(it) ?: return false }
             // On completion rather than in the job: a job cancelled before it starts never runs.
             loadJob = scope.launch { load(load) }.also { job -> job.invokeOnCompletion { held?.close() } }
             return true
@@ -959,7 +975,7 @@ internal class CdpWebView(
 
     /** Runs [block] on the main looper as working for the view's source, unless the view is destroyed by then. */
     private fun post(block: () -> Unit) {
-        main.post(SourceCaller.bind(source?.sourceId) { if (!destroyed) block() })
+        main(SourceCaller.bind(source?.sourceId) { if (!destroyed) block() })
     }
 
     /** Runs [block] on the main looper and waits for its answer, at most the load timeout. */
@@ -969,7 +985,7 @@ internal class CdpWebView(
         block: () -> T,
     ): T {
         val answer = CompletableDeferred<T>()
-        main.post(
+        main(
             SourceCaller.bind(source?.sourceId) {
                 try {
                     answer.complete(if (destroyed) fallback else extension(what, fallback, block))

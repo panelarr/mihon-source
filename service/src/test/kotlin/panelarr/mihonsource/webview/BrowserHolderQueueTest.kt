@@ -123,6 +123,21 @@ class BrowserHolderQueueTest {
     }
 
     @Test
+    fun `loads that waited since before a change fail with it, each once and in order`() {
+        view.loadUrl("http://site.example/next")
+        view.loadUrl("http://site.example/last")
+        val done = holder.apply(b.url)
+        release.countDown()
+        for (load in listOf("before", "next", "last")) {
+            assertContains(next(), "error http://site.example/$load the browser service is unavailable: the browser service was changed")
+            assertEquals("finished http://site.example/$load", next())
+        }
+        assertNothingElse()
+        done.awaitEnd()
+        assertTrue(b.commands.isEmpty(), "the new browser was used: ${b.commands}")
+    }
+
+    @Test
     fun `with no browser to go to, each is answered once`() {
         val done = holder.apply(null)
         askForMore()
