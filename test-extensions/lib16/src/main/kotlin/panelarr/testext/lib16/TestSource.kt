@@ -34,6 +34,7 @@ import okhttp3.Response
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import uy.kohesive.injekt.injectLazy
+import java.util.concurrent.ConcurrentHashMap
 
 /** Two sources, one per language, like multi-language extensions. */
 class TestFactory : SourceFactory {
@@ -122,7 +123,24 @@ class TestSource(
             SortFilter(),
         )
 
+    private val updating = ConcurrentHashMap.newKeySet<String>()
+
+    /** Refuses to work on one title twice at once, as some extensions do. */
     override suspend fun getMangaUpdate(
+        manga: SManga,
+        chapters: List<SChapter>,
+        fetchDetails: Boolean,
+        fetchChapters: Boolean,
+    ): SMangaUpdate {
+        check(updating.add(manga.url)) { "getMangaUpdate must not be called concurrently for same manga" }
+        try {
+            return update(manga, chapters, fetchDetails, fetchChapters)
+        } finally {
+            updating.remove(manga.url)
+        }
+    }
+
+    private suspend fun update(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,

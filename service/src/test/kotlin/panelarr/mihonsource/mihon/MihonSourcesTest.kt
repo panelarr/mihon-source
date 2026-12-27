@@ -312,6 +312,20 @@ class MihonSourcesTest {
     }
 
     @Test
+    fun `waiting for a title counts towards the call's time limit`() {
+        val (sources, source) = sources(Duration.ofMillis(200))
+        runBlocking {
+            sources.titleCalls.withLock(source.id to "a") {
+                val manga = Mapping.mangaFor("a")
+                // Site's getMangaUpdate isn't implemented: reaching it would fail differently.
+                val status = assertFailsWith<StatusException> { sources.mangaUpdate(source, "test", manga) }
+                assertEquals("SOURCE_DOWN", SourceErrors.outcome(status))
+            }
+        }
+        assertEquals(0, sources.titleCalls.size)
+    }
+
+    @Test
     fun `after a refused WebView, only the call running out of time is SOURCE_DOWN`() {
         val sources = sources(Duration.ofMillis(200))
         sources.first.webViewRefusal = { _, _ -> "no WebView here" }

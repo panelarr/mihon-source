@@ -3,6 +3,8 @@
 package panelarr.mihonsource.mihon
 
 import eu.kanade.tachiyomi.source.CatalogueSource
+import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import eu.kanade.tachiyomi.source.online.HttpSource
 import io.grpc.StatusException
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +57,9 @@ class MihonSources(
     @Volatile
     var checksEnabled: (Long) -> Boolean = { true }
 
+    /** One [mangaUpdate] at a time per source and title key. */
+    internal val titleCalls = KeyedMutex<Pair<Long, String>>()
+
     fun all(): List<MihonSource> =
         extensions.sources().filterIsInstance<MihonSource>().sortedWith(
             compareBy({
@@ -91,6 +96,24 @@ class MihonSources(
             throw status
         }
     }
+
+    /**
+     * A [call] for a title's details or chapters. Extensions may refuse to work on one title
+     * twice at once, so calls for one title of one source wait for each other; the wait counts
+     * towards the call's time limit. Every `getMangaUpdate` goes through here.
+     */
+    suspend fun mangaUpdate(
+        source: MihonSource,
+        operation: String,
+        manga: SManga,
+        fetchDetails: Boolean = false,
+        fetchChapters: Boolean = false,
+    ): SMangaUpdate =
+        call(source, operation) { mihon ->
+            titleCalls.withLock(source.id to manga.url) {
+                mihon.source.getMangaUpdate(manga, emptyList(), fetchDetails, fetchChapters)
+            }
+        }
 
     /**
      * The status of a call that failed because of its WebView, or null. Extensions wrap or
