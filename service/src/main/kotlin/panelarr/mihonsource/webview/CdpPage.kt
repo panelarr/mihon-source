@@ -48,11 +48,16 @@ class CdpPage internal constructor(
     /**
      * Loads [url] and waits for the page's load event, at most the load timeout overall.
      * Fails with [CdpLoadException] when the browser can't load it and with
-     * [CdpTimeoutException] when it takes too long (the load is stopped then).
+     * [CdpTimeoutException] when it takes too long (the load is stopped then), and with
+     * [WebViewUnavailableException] as soon as the connection drops. False for a navigation
+     * within the same document, which has no load event.
      */
-    suspend fun navigate(url: String) {
+    suspend fun navigate(url: String): Boolean {
+        var newDocument = false
         val loadFired = CompletableDeferred<Unit>()
         val handle = onEvent { if (it.method == LOAD_EVENT) loadFired.complete(Unit) }
+        // No load event follows a dropped connection.
+        val dropped = connection.closed.invokeOnCompletion { loadFired.completeExceptionally(connection.closedError()) }
         try {
             val done =
                 withTimeoutOrNull(loadTimeout.toMillis()) {
@@ -62,13 +67,15 @@ class CdpPage internal constructor(
                         send("Page.navigate", buildJsonObject { put("url", JsonPrimitive(url)) }, loadTimeout.plus(STOP_TIMEOUT))
                     result.string("errorText")?.let { throw CdpLoadException("the page didn't load: $it") }
                     // Without a loader the navigation stayed in the same document: no load event follows.
-                    if (result.string("loaderId") != null) loadFired.await()
+                    newDocument = result.string("loaderId") != null
+                    if (newDocument) loadFired.await()
                 }
             if (done == null) {
                 runCatching { send("Page.stopLoading", timeout = STOP_TIMEOUT) }
                 throw CdpTimeoutException("the page took longer than ${loadTimeout.toSeconds()}s to load")
             }
             loaded("ok")
+            return newDocument
         } catch (e: CdpTimeoutException) {
             loaded("timeout")
             throw e
@@ -77,6 +84,7 @@ class CdpPage internal constructor(
             throw e
         } finally {
             handle.close()
+            dropped.dispose()
         }
     }
 
