@@ -11,10 +11,13 @@ open class WebViewException(
 ) : IOException(message, cause)
 
 /** The browser service is configured but can't be reached, or the connection dropped. */
-class WebViewUnavailableException(
+open class WebViewUnavailableException(
     message: String,
     cause: Throwable? = null,
 ) : WebViewException(message, cause)
+
+/** The browser was replaced or turned off while it was in use, so what ran in it ended. The next try uses the new one. */
+class BrowserChangedException : WebViewUnavailableException("the browser service was changed or turned off meanwhile")
 
 /** A command, or a page load, took longer than allowed. */
 class CdpTimeoutException(

@@ -96,7 +96,7 @@ class CdpWebViewChromiumTest {
     @Test
     fun `a failed load reports the failed URL, and nothing for the page before it`() {
         AndroidHost.webViewProvider =
-            WebViewProvider { CdpWebView(it, browser, "chromium-${it.hashCode()}", Duration.ofSeconds(LOAD_SECONDS)) }
+            WebViewProvider { CdpWebView(it, { browser }, "chromium-${it.hashCode()}", Duration.ofSeconds(LOAD_SECONDS)) }
         val view = WebView(AndroidHost.application)
         val recorder = Recorder()
         view.webViewClient = recorder

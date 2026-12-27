@@ -49,8 +49,9 @@ class SourceHealthService(
         save()
     }
 
-    /** Records a finished check as the source's health. */
+    /** Records a finished check as the source's health, unless it was [interrupted][SourceCheckResult.interrupted]. */
     fun record(result: SourceCheckResult) {
+        if (result.interrupted) return
         val failure = result.failure
         // NEEDS_WEBVIEW comes from the prober, which knows whether a browser is configured.
         val reason = failure?.reason

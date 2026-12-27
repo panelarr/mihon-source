@@ -101,7 +101,7 @@ class SourceContextsTest {
         val config = WebViewConfig(url, maxPages = maxPages, loadTimeout = loadTimeout, idleTimeout = idleTimeout)
         val browser = CdpBrowser(config).also { browsers += it }
         val sources = WebViewSources { id -> settings[id] ?: fail("no settings for source $id") }
-        return CdpWebViewProvider(browser, config, sources, onSourceUnknown = onSourceUnknown, candidates = { candidates }).also {
+        return CdpWebViewProvider({ browser }, loadTimeout, sources, onSourceUnknown = onSourceUnknown, candidates = { candidates }).also {
             AndroidHost.webViewProvider = it
         }
     }

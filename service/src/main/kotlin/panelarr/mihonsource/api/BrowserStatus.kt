@@ -7,13 +7,13 @@ import panelarr.mihon.v1.Browser
 import panelarr.mihon.v1.TestBrowserResponse
 import panelarr.mihon.v1.browser
 import panelarr.mihon.v1.testBrowserResponse
+import panelarr.mihonsource.webview.BrowserHolder
 import panelarr.mihonsource.webview.CdpBrowser
 import panelarr.mihonsource.webview.test
 
 /** The browser service as the admin API shows it: checked when read (at most every few seconds). */
-internal suspend fun browserStatus(browser: CdpBrowser?): Browser {
-    if (browser == null) return browser { configured = false }
-    val status = browser.check()
+internal suspend fun browserStatus(browsers: BrowserHolder): Browser {
+    val (browser, status) = browsers.check() ?: return browser { configured = false }
     return browser {
         configured = true
         address = browser.address

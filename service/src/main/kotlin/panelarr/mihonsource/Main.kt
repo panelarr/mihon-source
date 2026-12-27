@@ -66,9 +66,9 @@ import panelarr.mihonsource.store.StoreIcons
 import panelarr.mihonsource.store.StoreManager
 import panelarr.mihonsource.store.StoreReader
 import panelarr.mihonsource.store.StoreRefreshJob
+import panelarr.mihonsource.webview.BrowserHolder
 import panelarr.mihonsource.webview.CdpBrowser
 import panelarr.mihonsource.webview.CdpWebViewProvider
-import panelarr.mihonsource.webview.WebViewNotes
 import panelarr.mihonsource.webview.WebViewSourceSettings
 import panelarr.mihonsource.webview.WebViewSources
 import java.nio.file.Files
@@ -91,21 +91,24 @@ class Application(
     val networks: SourceNetworks
     val metrics = Metrics()
 
-    /** The optional browser service for WebView sources; null when `MIHON_WEBVIEW_URL` isn't set. */
-    val webView: CdpBrowser? = config.webView?.let { CdpBrowser(it, metrics = metrics) }
+    /**
+     * The optional browser service for WebView sources: `MIHON_WEBVIEW_URL` at start, and
+     * what [BrowserHolder.apply] says after that. Everything below asks it when it needs to know.
+     */
+    val browsers = BrowserHolder(config.webView, config.webViewLimits, metrics)
 
-    /** Backs `android.webkit.WebView` with [webView]; without a browser, WebViews can't be created. */
-    private val webViewProvider: CdpWebViewProvider?
+    /** The browser service in use; null when there's none. */
+    val webView: CdpBrowser? get() = browsers.current
+
+    /** Backs `android.webkit.WebView` with the browser; while there's none, WebViews can't be created. */
+    private val webViewProvider: CdpWebViewProvider
 
     /** Keeps `CookieManager` in each source's own jar while a browser is configured. */
-    private val cookieStores: WebCookieStores?
-
-    /** Why each source's WebViews were last refused, so its failed call can say so. */
-    private val webViewRefusals = WebViewNotes()
+    private val cookieStores: WebCookieStores
     private val refusedForNoBrowser: WebViewRefusals
 
     /** Finds the source behind a WebView or `CookieManager` used on a thread of the extension's own. */
-    private val sourceFinder: ExtensionSourceFinder?
+    private val sourceFinder: ExtensionSourceFinder
 
     /** Identifies this run of the service (Health.instance_id). */
     val instanceId: String =
@@ -130,40 +133,41 @@ class Application(
         networks = SourceNetworks(resolver, dataDir.resolve("cookies"), SolverClient(Downloader.defaultClient(), metrics))
         integrations.addListener(networks::configurationChanged)
         MihonHost.install(dataDir, networks)
-        webViewProvider =
-            webView?.let { browser ->
-                val sourceSettings =
-                    WebViewSources { id ->
-                        val network = networks.forSource(id)
-                        WebViewSourceSettings(network.profile().proxy, network::userAgentFor, network.jar())
-                    }
-                CdpWebViewProvider(
-                    browser,
-                    config.webView!!,
-                    sourceSettings,
-                    refusals = webViewRefusals,
-                    onSourceUnknown = { metrics.webViewRefusal("source_unknown") },
-                ) {
-                    sourceFinder?.candidates().orEmpty()
-                }
+        val sourceSettings =
+            WebViewSources { id ->
+                val network = networks.forSource(id)
+                WebViewSourceSettings(network.profile().proxy, network::userAgentFor, network.jar())
             }
-        cookieStores = webView?.let { WebCookieStores { id -> JarCookieStore { networks.forSource(id).jar() } } }
+        webViewProvider =
+            CdpWebViewProvider(
+                browsers::current,
+                config.webViewLimits.loadTimeout,
+                sourceSettings,
+                onSourceUnknown = { metrics.webViewRefusal("source_unknown") },
+            ) {
+                sourceFinder.candidates()
+            }
+        cookieStores =
+            object : WebCookieStores {
+                override fun forSource(sourceId: Long) = JarCookieStore { networks.forSource(sourceId).jar() }
+
+                // Without a browser, CookieManager stays the shared in-memory store it always was.
+                override fun active() = browsers.configured
+            }
         AndroidHost.webViewProvider = webViewProvider
-        // Only with a browser: without one, CookieManager stays the shared in-memory store it always was.
         AndroidHost.cookieStores = cookieStores
 
         extensions = ExtensionManager(dataDir.resolve("extensions"), MihonInstantiator(), transform = DateFormatRewriter::rewrite)
-        val finder = ExtensionSourceFinder(extensions)
-        sourceFinder = finder.takeIf { webView != null }
+        sourceFinder = ExtensionSourceFinder(extensions)
         AndroidHost.sourceFinder = sourceFinder
         // On a thread of the extension's own, any of its sources may be the one that asked.
         refusedForNoBrowser =
             WebViewRefusals { sourceId ->
                 metrics.webViewRefusal("no_browser")
-                val asking = sourceId?.let(::listOf) ?: finder.candidates()
-                asking.forEach { webViewRefusals.record(it, WebView.MESSAGE_UNSUPPORTED) }
+                val asking = sourceId?.let(::listOf) ?: sourceFinder.candidates()
+                asking.forEach { webViewProvider.missing.record(it, WebView.MESSAGE_UNSUPPORTED) }
             }
-        AndroidHost.webViewRefusals = refusedForNoBrowser.takeIf { webViewProvider == null }
+        AndroidHost.webViewRefusals = refusedForNoBrowser
         val installer =
             ExtensionInstaller(extensions, Downloader(), config.maxExtensionBytes) { sourceIds ->
                 sourceIds.forEach { id ->
@@ -189,8 +193,8 @@ class Application(
             failed = { extensions.list().count { !it.loaded } },
             sources = { extensions.sources().size },
         )
-        val sources = MihonSources(extensions, metrics, webViewConfigured = webView != null)
-        val prober = SourceProber(sources, webViewConfigured = webView != null)
+        val sources = MihonSources(extensions, metrics, browser = browsers)
+        val prober = SourceProber(sources, browsers)
         val health = SourceHealthService(dataDir.resolve("config/source-health.json"), metrics)
         val healthSchedules =
             HealthCheckSchedules(
@@ -209,8 +213,9 @@ class Application(
                 metrics = metrics,
             )
         healthSchedules.addListener { jobs.reschedule(SourceHealthJob.ID) }
-        webViewProvider?.let { sources.webViewOutage = it.outages::since }
-        sources.webViewRefusal = webViewRefusals::since
+        sources.webViewOutage = webViewProvider.outages::since
+        sources.webViewRefusal = webViewProvider.refusals::since
+        sources.webViewMissing = webViewProvider.missing::since
         sources.healthOf = health::get
         sources.checksEnabled = health::enabled
         val metricsService = OpsService.metrics(metrics::scrape)
@@ -222,6 +227,8 @@ class Application(
             )
         // A profile or assignment change can change any source's results.
         integrations.addListener(cache::clear)
+        // So can another browser, or none. Later calls also mustn't join one that's ending because of the change.
+        browsers.addListener { extensions.sources().forEach { cache.invalidate(it.id) } }
         extensions.addListener(
             object : ExtensionListener {
                 override fun onSourcesAdded(sources: List<HostedSource>) = sources.forEach { cache.invalidate(it.id) }
@@ -242,7 +249,7 @@ class Application(
                             failedExtensions = { extensions.list().count { !it.loaded } },
                             instanceId = instanceId,
                             profiles = resolver::resolve,
-                            browser = webView,
+                            browserStatus = { browsers.check()?.second },
                         ),
                         ExtensionsApi(extensions, installer, sources, prober, health, healthSchedules),
                         StoresApi(stores),
@@ -253,7 +260,7 @@ class Application(
                             resolver,
                             secrets,
                             { extensions.sources().map { it.id } },
-                            webView,
+                            browsers,
                             SourceCookiesApi(sources, networks, cache),
                         ),
                         // Lets tools such as grpcurl discover the API. Needs the admin scope.
@@ -301,7 +308,7 @@ class Application(
         if (AndroidHost.webViewRefusals === refusedForNoBrowser) AndroidHost.webViewRefusals = null
         if (AndroidHost.cookieStores === cookieStores) AndroidHost.cookieStores = null
         if (AndroidHost.sourceFinder === sourceFinder) AndroidHost.sourceFinder = null
-        webView?.close()
+        browsers.close()
         scope.cancel()
     }
 

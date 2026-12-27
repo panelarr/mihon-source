@@ -89,7 +89,7 @@ class SourceContextsChromiumTest {
         }
         val config = WebViewConfig(chromium.url, loadTimeout = Duration.ofSeconds(LOAD_SECONDS))
         browser = CdpBrowser(config)
-        provider = CdpWebViewProvider(browser, config, { id -> settings[id] ?: fail("no settings for source $id") })
+        provider = CdpWebViewProvider({ browser }, config.loadTimeout, { id -> settings[id] ?: fail("no settings for source $id") })
     }
 
     @AfterAll

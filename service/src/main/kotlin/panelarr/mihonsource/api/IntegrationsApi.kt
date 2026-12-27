@@ -63,7 +63,7 @@ import panelarr.mihonsource.network.RateLimitSettings
 import panelarr.mihonsource.network.SolverSettings
 import panelarr.mihonsource.network.Urls
 import panelarr.mihonsource.secret.SecretBox
-import panelarr.mihonsource.webview.CdpBrowser
+import panelarr.mihonsource.webview.BrowserHolder
 import panelarr.mihonsource.network.UserAgentMode as Mode
 
 private const val DEFAULT_PROFILE_ID = "default"
@@ -75,14 +75,14 @@ class IntegrationsApi(
     private val secrets: SecretBox,
     /** Ids of the sources currently installed. */
     private val sourceIds: () -> List<Long>,
-    /** The optional browser service for WebView sources, or null when none is configured. */
-    private val browser: CdpBrowser? = null,
+    /** The optional browser service for WebView sources. */
+    private val browsers: BrowserHolder,
     private val cookies: SourceCookiesApi,
 ) : MihonIntegrationsServiceGrpcKt.MihonIntegrationsServiceCoroutineImplBase() {
     override suspend fun getBrowser(request: GetBrowserRequest): GetBrowserResponse =
-        rpc { getBrowserResponse { browser = browserStatus(this@IntegrationsApi.browser) } }
+        rpc { getBrowserResponse { browser = browserStatus(browsers) } }
 
-    override suspend fun testBrowser(request: TestBrowserRequest): TestBrowserResponse = rpc { runBrowserTest(browser) }
+    override suspend fun testBrowser(request: TestBrowserRequest): TestBrowserResponse = rpc { runBrowserTest(browsers.current) }
 
     override suspend fun listSourceCookies(request: ListSourceCookiesRequest): ListSourceCookiesResponse = rpc { cookies.list(request) }
 

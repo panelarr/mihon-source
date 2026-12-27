@@ -4,13 +4,17 @@ package panelarr.mihonsource.webview
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -40,6 +44,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * Chrome DevTools Protocol. It connects on first use, reconnects on the next call after
  * the browser went away (until [close]), keeps at most [WebViewConfig.maxPages] pages open at once, and
  * closes browser contexts nobody used for [WebViewConfig.idleTimeout].
+ *
+ * It's one address for its whole life. [BrowserHolder] replaces it when the address changes:
+ * work that uses pages runs inside [hold], and [retire] ends that work before it disconnects.
  *
  * The DevTools port has no authentication: anyone who reaches it controls the browser. It
  * belongs on an internal network only.
@@ -90,6 +97,12 @@ class CdpBrowser(
 
     @Volatile private var closing = false
 
+    /** Another browser, or none, took this one's place. */
+    @Volatile private var retired = false
+
+    /** The [hold]s running now. */
+    private val leases: MutableSet<Job> = ConcurrentHashMap.newKeySet()
+
     @Volatile private var status: Status? = null
 
     @Volatile private var lastCheck: Status? = null
@@ -97,8 +110,9 @@ class CdpBrowser(
     /** Where the browser is, for logs: host and port only, never credentials or paths. */
     val address: String = "${target.host}:${target.port}"
 
+    private val gauges = metrics?.webViewGauges(up = { if (status?.up == true) 1 else 0 }, pagesOpen = openPages::get)
+
     init {
-        metrics?.webViewGauges(up = { if (status?.up == true) 1 else 0 }, pagesOpen = openPages::get)
         scope.launch {
             val interval = (config.idleTimeout.dividedBy(REAPS_PER_TIMEOUT)).coerceIn(MIN_REAP, MAX_REAP)
             while (isActive) {
@@ -179,26 +193,93 @@ class CdpBrowser(
         return connectLock.withLock {
             if (closing) throw closedError()
             current?.takeIf { it.isOpen } ?: connect().also { fresh ->
+                // Set first: then either this sees [closing], or [close] sees the connection.
+                current = fresh
                 // [close] ran while connecting: don't leave the new connection behind.
                 if (closing) {
                     fresh.close()
                     throw closedError()
                 }
-                current = fresh
             }
         }
     }
 
-    private fun closedError() = WebViewUnavailableException("the browser connection was shut down")
+    private fun closedError() =
+        if (retired) BrowserChangedException() else WebViewUnavailableException("the browser connection was shut down")
+
+    /**
+     * Runs [block], work that uses this browser's pages, as one that holds on to the browser.
+     * Once the browser is [retired][retire] the block is cancelled, its clean-up still finds the
+     * connection open, and this fails with [BrowserChangedException], as every later call does.
+     */
+    suspend fun <T> hold(block: suspend () -> T): T {
+        val caller = currentCoroutineContext()
+        try {
+            return coroutineScope {
+                val lease = currentCoroutineContext().job
+                leases += lease
+                lease.invokeOnCompletion { leases -= lease }
+                // After it's listed: either this sees [retired], or [retire] sees the lease.
+                if (retired) throw closedError()
+                block()
+            }
+        } catch (e: CancellationException) {
+            // Cancelled itself: that comes first, whatever happened to the browser.
+            caller.ensureActive()
+            throw if (retired) closedError() else e
+        } catch (e: WebViewUnavailableException) {
+            // The connection closed under work that took too long to end.
+            throw if (retired) closedError() else e
+        }
+    }
+
+    /**
+     * Ends this browser's use for good, as another one (or none) took its place. From now on
+     * nothing opens a page in it, and running [hold]s are cancelled. It disconnects once they
+     * ended, so their cookies are saved and their tabs closed, but waits no longer than
+     * [DRAIN_TIMEOUT]: a browser that hangs can't hold up anything. Returns at once; the job
+     * ends when everything is let go (or an extension's code still isn't after as long again).
+     */
+    fun retire(): Job {
+        retired = true
+        closing = true
+        gauges?.close()
+        // Without an open connection there are only attempts to connect. (With one, its reader is such a call too.)
+        if (ownsClient && current?.isOpen != true) http.dispatcher.cancelAll()
+        leases.forEach { it.cancel(CancellationException("the browser was changed")) }
+        // [close] cancels the scope, this included, and there is more to do after it.
+        return scope.launch {
+            withContext(NonCancellable) {
+                val ended = leasesEnd()
+                close()
+                if (!ended) {
+                    log.debug("Work in the browser at {} didn't end in time", address)
+                    // A browser that hangs never answers the goodbye either.
+                    if (ownsClient) http.dispatcher.cancelAll()
+                    // Without a connection only an extension's own code can still take its time.
+                    leasesEnd()
+                }
+            }
+        }
+    }
+
+    private suspend fun leasesEnd(): Boolean = withTimeoutOrNull(DRAIN_TIMEOUT.toMillis()) { leases.toList().joinAll() } != null
 
     /**
      * Opens a page, runs [block] with it and closes it. With a [contextKey] the page opens
      * in that key's own browser context (separate cookies and storage), created on first
-     * use with [proxyServer]. Waits up to the load timeout for a free page.
+     * use with [proxyServer]. Waits up to the load timeout for a free page. It [hold]s on to
+     * the browser meanwhile.
      */
     suspend fun <T> withPage(
         contextKey: String? = null,
         proxyServer: String? = null,
+        block: suspend (CdpPage) -> T,
+    ): T = hold { inPage(contextKey, proxyServer, block) }
+
+    private suspend fun <T> inPage(
+        contextKey: String?,
+        proxyServer: String?,
         block: suspend (CdpPage) -> T,
     ): T {
         // Decided by a flag rather than the timeout's result: the timeout can fire right after the
@@ -285,7 +366,7 @@ class CdpBrowser(
     override fun close() {
         closing = true
         scope.cancel()
-        current?.close()
+        current?.let { if (retired) it.close(closedError()) else it.close() }
         current = null
         contexts.clear()
         if (ownsClient) {
@@ -310,6 +391,8 @@ class CdpBrowser(
             status = Status(up = true, browser = status?.browser, checkedAt = now())
             return connection
         } catch (e: WebViewUnavailableException) {
+            // Given up because of a [close], which isn't the browser's failure.
+            if (closing) throw closedError()
             metrics?.webViewFailure("connect")
             if (status?.up != false) log.warn("Can't reach the browser service at {}: {}", address, e.message)
             status = Status(up = false, error = e.message, checkedAt = now())
@@ -507,6 +590,9 @@ class CdpBrowser(
         val CONNECT_TIMEOUT: Duration = Duration.ofSeconds(5)
         val CHECK_TIMEOUT: Duration = Duration.ofSeconds(3)
         private val CLOSE_TIMEOUT: Duration = Duration.ofSeconds(5)
+
+        /** How long [retire] waits for work in the browser to end. */
+        val DRAIN_TIMEOUT: Duration = Duration.ofSeconds(5)
         private val STATUS_TTL: Duration = Duration.ofSeconds(10)
         private const val REAPS_PER_TIMEOUT = 4L
         private val MIN_REAP: Duration = Duration.ofSeconds(1)

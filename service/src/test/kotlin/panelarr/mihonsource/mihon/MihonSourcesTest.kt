@@ -44,8 +44,10 @@ import java.net.ProtocolException
 import java.net.SocketTimeoutException
 import java.nio.file.Path
 import java.time.Duration
+import java.time.Instant
 import java.util.concurrent.TimeoutException
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
@@ -82,6 +84,7 @@ class MihonSourcesTest {
     private fun sources(
         callTimeout: Duration = Duration.ofMinutes(2),
         webViewConfigured: Boolean = false,
+        browser: BrowserState = BrowserState.Fixed(webViewConfigured),
     ): Pair<MihonSources, MihonSource> {
         val record =
             ExtensionRecord(
@@ -98,7 +101,7 @@ class MihonSourcesTest {
                 installedAt = "",
             )
         val extensions = ExtensionManager(dir, { _, _, _ -> emptyList() })
-        return MihonSources(extensions, callTimeout = callTimeout, webViewConfigured = webViewConfigured) to MihonSource(Site, record)
+        return MihonSources(extensions, callTimeout = callTimeout, browser = browser) to MihonSource(Site, record)
     }
 
     private fun failure(
@@ -175,7 +178,8 @@ class MihonSourcesTest {
     fun `only a view refused with a browser says its source was unknown`() {
         fun detail(webViewConfigured: Boolean): String? {
             val sources = sources(webViewConfigured = webViewConfigured)
-            sources.first.webViewRefusal = { _, _ -> "no WebView here" }
+            val refusal = { _: Long, _: Long -> "no WebView here" }
+            if (webViewConfigured) sources.first.webViewRefusal = refusal else sources.first.webViewMissing = refusal
             val refused = failure(IOException("wrapped"), sources)
             assertEquals("UNSUPPORTED", SourceErrors.outcome(refused))
             return StatusProto
@@ -187,6 +191,52 @@ class MihonSourcesTest {
         }
         assertEquals(SourceErrors.WEBVIEW_SOURCE_UNKNOWN, detail(webViewConfigured = true))
         assertNull(detail(webViewConfigured = false))
+    }
+
+    /** A browser changed after every call's start, at a fixed time. */
+    private class Changed(
+        override val configured: Boolean,
+    ) : BrowserState {
+        override val changedAt: Instant = Instant.parse("2026-01-02T00:00:00Z")
+
+        override fun changedSince(nanos: Long) = true
+    }
+
+    @Test
+    fun `a call whose browser changed meanwhile can be tried again, whether it was turned on or off`() {
+        val found = { _: Long, _: Long -> "noted" }
+        for (configured in listOf(true, false)) {
+            val outage = sources(browser = Changed(configured)).apply { first.webViewOutage = found }
+            val missing = sources(browser = Changed(configured)).apply { first.webViewMissing = found }
+            for (sources in listOf(outage, missing)) {
+                val status = failure(IOException("the extension's own words"), sources)
+                assertEquals(Status.Code.UNAVAILABLE, status.status.code)
+                assertEquals("WEBVIEW_UNAVAILABLE", SourceErrors.outcome(status))
+                assertContains(status.status.description.orEmpty(), "during the call; try again")
+                assertEquals("NOT_FOUND", SourceErrors.outcome(failure(HttpException(404), sources)))
+            }
+            // Which source a view is for is as unknown with the new browser.
+            val unknown = sources(browser = Changed(configured)).apply { first.webViewRefusal = found }
+            assertEquals("UNSUPPORTED", SourceErrors.outcome(failure(IOException("wrapped"), unknown)))
+        }
+    }
+
+    @Test
+    fun `a stored WEBVIEW_UNAVAILABLE result is left out once the browser it's about is gone`() {
+        fun health(
+            browser: BrowserState,
+            checkedAt: String,
+        ): String? {
+            val (sources, source) = sources(browser = browser)
+            sources.healthOf = { SourceHealthService.Health(ok = false, reason = SourceErrors.WEBVIEW_UNAVAILABLE, checkedAt = checkedAt) }
+            return sources.toProto(source).takeIf { it.hasHealth() }?.health?.reason
+        }
+        val before = "2026-01-01T00:00:00Z"
+        val after = "2026-01-03T00:00:00Z"
+        assertNull(health(Changed(configured = true), before))
+        assertNull(health(Changed(configured = false), before))
+        assertEquals("WEBVIEW_UNAVAILABLE", health(Changed(configured = true), after))
+        assertEquals("WEBVIEW_UNAVAILABLE", health(BrowserState.Fixed(configured = true), before))
     }
 
     @Test

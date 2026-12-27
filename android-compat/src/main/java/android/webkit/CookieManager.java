@@ -75,7 +75,7 @@ public abstract class CookieManager {
 
         private WebCookieStore store() {
             WebCookieStores stores = AndroidHost.INSTANCE.getCookieStores();
-            if (stores == null) return shared;
+            if (stores == null || !stores.active()) return shared;
             Long sourceId = SourceCaller.identify();
             if (sourceId == null) return NoCookieStore.INSTANCE;
             WebCookieStore own = stores.forSource(sourceId);

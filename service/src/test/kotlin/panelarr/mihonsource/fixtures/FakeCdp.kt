@@ -60,6 +60,9 @@ class FakeCdp : AutoCloseable {
     val contexts: MutableSet<String> = ConcurrentHashMap.newKeySet()
     val connections = AtomicInteger()
 
+    /** Connections open now. */
+    val openConnections: Int get() = sockets.size
+
     /** When false, the WebSocket path answers 503, as a browser that's starting up might. */
     @Volatile var accepting = true
 

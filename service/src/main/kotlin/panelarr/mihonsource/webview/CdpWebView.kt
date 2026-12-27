@@ -35,7 +35,6 @@ import org.slf4j.LoggerFactory
 import panelarr.mihonsource.compat.SourceCaller
 import panelarr.mihonsource.compat.WebViewEngine
 import panelarr.mihonsource.compat.WebViewProvider
-import panelarr.mihonsource.config.WebViewConfig
 import java.time.Duration
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
@@ -51,13 +50,16 @@ import java.util.concurrent.atomic.AtomicReference
  * otherwise miss the source's proxy. Only without [sources] do views get contexts of their own.
  */
 class CdpWebViewProvider(
-    private val browser: CdpBrowser,
-    private val config: WebViewConfig,
+    /** The browser to use now, or null for none; asked each time one is needed ([BrowserHolder.current]). */
+    private val browsers: () -> CdpBrowser?,
+    private val loadTimeout: Duration,
     private val sources: WebViewSources? = null,
     /** When each source's WebViews last found the browser unreachable. */
     val outages: WebViewNotes = WebViewNotes(),
     /** When each source's WebViews were last refused because their source couldn't be told. */
     val refusals: WebViewNotes = WebViewNotes(),
+    /** When each source's WebViews last found no browser configured. */
+    val missing: WebViewNotes = WebViewNotes(),
     /** Told once for each view refused because its source can't be told, on its first load. */
     private val onSourceUnknown: () -> Unit = {},
     /** The sources the calling code may be working for, when it can't be told which. */
@@ -65,19 +67,21 @@ class CdpWebViewProvider(
 ) : WebViewProvider {
     private val ids = AtomicLong()
 
-    override fun create(view: WebView): WebViewEngine {
+    override fun create(view: WebView): WebViewEngine? {
+        if (browsers() == null) return null
         val source = sources?.let { found -> SourceCaller.identify()?.let { CdpWebView.Owner(it, found) } }
         return CdpWebView(
             view,
-            browser,
+            browsers,
             "webview-${ids.incrementAndGet()}",
-            config.loadTimeout,
+            loadTimeout,
             source = source,
             unidentified = sources != null && source == null,
             // Asked here: this is the extension's thread, whose stack names the extension.
             mayBelongTo = if (sources != null && source == null) candidates() else emptyList(),
             outages = outages,
             refusals = refusals,
+            missing = missing,
             onSourceUnknown = onSourceUnknown,
         )
     }
@@ -115,10 +119,16 @@ class CdpWebViewProvider(
  *
  * The page opens on the first command and closes on [destroy]. A view left idle for
  * [idleLimit] gives its page back; the next command opens a fresh one.
+ *
+ * **A change of browser.** The view asks for the browser each time it needs a page, and holds
+ * on to that one ([CdpBrowser.hold]) until the page closes. When the browser is replaced or
+ * turned off meanwhile, everything asked of the page fails at once, the load it shows
+ * included, as whatever the extension still waits for from it never comes. What the extension
+ * asks next goes to the new browser, or fails when there is none.
  */
 internal class CdpWebView(
     private val view: WebView,
-    private val browser: CdpBrowser,
+    private val browsers: () -> CdpBrowser?,
     private val contextKey: String,
     private val loadTimeout: Duration,
     private val idleLimit: Duration = loadTimeout,
@@ -131,6 +141,7 @@ internal class CdpWebView(
     /** The sources an [unidentified] view may work for: its refusal is noted for each. */
     private val mayBelongTo: List<Long> = emptyList(),
     private val refusals: WebViewNotes? = null,
+    private val missing: WebViewNotes? = null,
     private val onSourceUnknown: () -> Unit = {},
 ) : WebViewEngine {
     /** The source a view works for, and where its settings come from. */
@@ -208,7 +219,7 @@ internal class CdpWebView(
 
     @Volatile private var destroyed = false
 
-    private val turns = LoadTurns(browser.gates)
+    private val turns = LoadTurns()
 
     /** The last load the extension asked for, so [reload] repeats its headers and document. */
     @Volatile private var lastLoad: Load? = null
@@ -306,23 +317,33 @@ internal class CdpWebView(
         while (true) {
             val first = carried ?: commands.receiveCatching().getOrNull() ?: return
             carried = null
+            val browser = browsers()
+            if (browser == null) {
+                failWithoutBrowser(first)
+                continue
+            }
             var turn: HostGates.Turn? = null
             var session: Session? = null
             var binding: Binding? = null
             try {
                 val bound = bind().also { binding = it }
                 val key = bound.turnKey((first as? Load)?.url)
-                if (key != null) turn = turns.await(key, first) ?: continue
-                val held = turn
                 carried =
-                    browser.withPage(bound.contextKey, bound.proxyServer) { page ->
-                        Session(page, bound).also { session = it }.serve(first, held)
+                    browser.hold {
+                        val held = key?.let { turns.await(browser.gates, it, first) ?: return@hold null }
+                        turn = held
+                        browser.withPage(bound.contextKey, bound.proxyServer) { page ->
+                            Session(page, bound, browser.gates, first).also { session = it }.serve(first, held)
+                        }
                     }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: WebViewException) {
                 log.warn("A WebView couldn't use the browser: {}", e.message)
-                failPending(first.takeIf { session == null }, reason(e))
+                // Noted first: the callbacks may end the source's call.
+                val reason = reason(e)
+                if (e is BrowserChangedException) session?.unanswered()?.forEach { fail(it, reason) }
+                failPending(first.takeIf { session == null }, reason)
             } catch (
                 @Suppress("TooGenericExceptionCaught") e: Throwable,
             ) {
@@ -340,6 +361,12 @@ internal class CdpWebView(
                 }
             }
         }
+    }
+
+    /** For a view made while there was a browser: it was turned off since. */
+    private fun failWithoutBrowser(first: Command) {
+        (source?.let { listOf(it.sourceId) } ?: mayBelongTo).forEach { missing?.record(it, WebView.MESSAGE_UNSUPPORTED) }
+        failPending(first, WebView.MESSAGE_UNSUPPORTED)
     }
 
     /** Where the next page opens, from the source's settings as they are now. */
@@ -423,7 +450,15 @@ internal class CdpWebView(
     private inner class Session(
         val page: CdpPage,
         val binding: Binding,
+        private val gates: HostGates,
+        first: Command,
     ) {
+        /** The command being carried out. */
+        @Volatile private var running: Command? = first
+
+        /** The load asked for last, until it failed or was stopped: the extension may wait for anything its page does. */
+        @Volatile private var shown: Load? = first as? Load
+
         private val pendingNavigation = AtomicReference<Navigation?>()
         private val inFlight = AtomicInteger()
         private val scriptIds = ConcurrentHashMap<String, String>()
@@ -432,6 +467,9 @@ internal class CdpWebView(
         private var userAgent: String? = null
         private var scriptsDisabled: Boolean? = null
         private var runtimeEnabled = false
+
+        /** What the extension still waits for when the page is taken away from it. */
+        fun unanswered(): List<Command> = listOfNotNull(running.takeIf { it !== shown }, shown)
 
         private val proxyAuth = binding.proxyCredentials?.let(::ProxyAuth)
 
@@ -542,6 +580,7 @@ internal class CdpWebView(
                         originalUrl = null
                         title = null
                         progress = 0
+                        shown = null
                         return null
                     }
                     continue
@@ -565,10 +604,13 @@ internal class CdpWebView(
             command: Command,
             turn: HostGates.Turn? = null,
         ): Boolean {
+            running = command
+            if (command is Load) shown = command
+            if (command is Stop) shown = null
             try {
                 when (command) {
                     is Load -> {
-                        return begin(scope, command, turn)
+                        return begin(scope, command, turn).also { running = null }
                     }
 
                     is Evaluate -> {
@@ -589,10 +631,13 @@ internal class CdpWebView(
                     }
                 }
             } catch (e: WebViewException) {
+                running = null
+                if (shown === command) shown = null
                 fail(command, reason(e))
                 // The connection is gone: end the session, the next command reconnects.
                 if (e is WebViewUnavailableException) throw e
             }
+            running = null
             return true
         }
 
@@ -610,7 +655,7 @@ internal class CdpWebView(
             // When the new settings can't be used, opening another page says why.
             if (!binding.ownContext && runCatching { bind() }.getOrNull()?.sameAs(binding) != true) return false
             val key = binding.turnKey(load.url)
-            val held = turn ?: key?.let { browser.gates.tryEnter(it) ?: return false }
+            val held = turn ?: key?.let { gates.tryEnter(it) ?: return false }
             // On completion rather than in the job: a job cancelled before it starts never runs.
             loadJob = scope.launch { load(load) }.also { job -> job.invokeOnCompletion { held?.close() } }
             return true
@@ -641,19 +686,28 @@ internal class CdpWebView(
             } catch (e: CdpLoadException) {
                 val text = e.message.orEmpty().substringAfter("load: ")
                 // An aborted load was replaced or cancelled on purpose (stopLoading, an overridden redirect).
-                if ("ERR_ABORTED" !in text) reportLoadError(load.url, errorCode(text), text)
+                if ("ERR_ABORTED" !in text) failed(load, errorCode(text), text)
             } catch (e: CdpTimeoutException) {
-                reportLoadError(load.url, WebViewClient.ERROR_TIMEOUT, e.message.orEmpty())
+                failed(load, WebViewClient.ERROR_TIMEOUT, e.message.orEmpty())
             } catch (e: CdpProtocolException) {
-                reportLoadError(load.url, WebViewClient.ERROR_UNKNOWN, e.message.orEmpty())
+                failed(load, WebViewClient.ERROR_UNKNOWN, e.message.orEmpty())
             } catch (e: WebViewUnavailableException) {
-                fail(load, reason(e))
+                failed(load, WebViewClient.ERROR_CONNECT, reason(e))
                 throw e
             } finally {
                 // Only this load's: a load that replaced it may have set its own already.
                 navigation?.let { pendingNavigation.compareAndSet(it, null) }
                 touch()
             }
+        }
+
+        private fun failed(
+            load: Load,
+            code: Int,
+            description: String,
+        ) {
+            if (shown === load) shown = null
+            reportLoadError(load.url, code, description)
         }
 
         /** Whether [load] needs requests paused: for its headers or document, for the client, or for proxy credentials. */

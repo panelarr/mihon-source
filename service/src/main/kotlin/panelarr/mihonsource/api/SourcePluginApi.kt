@@ -104,8 +104,8 @@ class SourcePluginApi(
             .toString(),
     /** The profile a source uses: pushed, assigned, default or none. */
     private val profiles: (Long) -> EffectiveProfile = { EffectiveProfile.DIRECT },
-    /** The optional browser service, an optional check for Health: unreachable means degraded, never down. */
-    private val browser: CdpBrowser? = null,
+    /** Checks the optional browser service, if there is one, for Health: unreachable means degraded, never down. */
+    private val browserStatus: suspend () -> CdpBrowser.Status? = { null },
 ) : SourcePluginServiceGrpcKt.SourcePluginServiceCoroutineImplBase() {
     override suspend fun getInfo(request: GetInfoRequest): GetInfoResponse =
         getInfoResponse {
@@ -123,7 +123,7 @@ class SourcePluginApi(
 
     override suspend fun health(request: HealthRequest): HealthResponse {
         val failed = failedExtensions()
-        val browserDown = browser?.check()?.takeIf { !it.up }
+        val browserDown = browserStatus()?.takeIf { !it.up }
         val problems =
             listOfNotNull(
                 "$failed extension(s) failed to load".takeIf { failed > 0 },
