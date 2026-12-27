@@ -207,8 +207,8 @@ function BrowserAddress({ browser, onChanged }: { browser: Browser; onChanged: (
   };
   const off = stored && !browser.configured;
   return (
-    <form className="form-grid" onSubmit={submit}>
-      <p className="muted small wrap">{addressOrigin(browser)}</p>
+    <form className="form-grid browser-address" onSubmit={submit}>
+      <p className="muted small">{addressOrigin(browser)}</p>
       <Field
         label="Browser address"
         hint="The DevTools address, http(s):// or ws(s)://, without credentials, query or fragment. Test it before saving. A change ends the calls using the browser."
@@ -230,7 +230,7 @@ function BrowserAddress({ browser, onChanged }: { browser: Browser; onChanged: (
       </Field>
       <ErrorBox error={test.error} title="Test address" />
       {test.data ? (
-        <p role="status" className="wrap">
+        <p role="status">
           <Badge tone={test.data.ok ? "good" : "bad"}>{test.data.ok ? "Address works" : "Address doesn't work"}</Badge>{" "}
           {test.data.message}
         </p>

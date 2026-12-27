@@ -417,6 +417,17 @@ code {
   grid-template-columns: 1fr 1fr;
 }
 
+/* One column that may be narrower than its buttons side by side: they wrap instead. */
+.browser-address {
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.browser-address .actions {
+  flex-wrap: wrap;
+}
+
 .span-2 {
   grid-column: 1 / -1;
 }
