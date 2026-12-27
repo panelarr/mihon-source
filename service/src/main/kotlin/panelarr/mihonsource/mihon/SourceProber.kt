@@ -106,13 +106,13 @@ class SourceProber(
 
         private suspend fun details() =
             run(CheckStepKind.DETAILS, series != null) {
-                val manga = sources.call(source, "check_details") { it.source.getMangaUpdate(series!!, emptyList(), true, false) }.manga
+                val manga = sources.mangaUpdate(source, "check_details", series!!, fetchDetails = true).manga
                 "\"${manga.title}\""
             }
 
         private suspend fun chapters() =
             run(CheckStepKind.CHAPTERS, series != null) {
-                val list = sources.call(source, "check_chapters") { it.source.getMangaUpdate(series!!, emptyList(), false, true) }.chapters
+                val list = sources.mangaUpdate(source, "check_chapters", series!!, fetchChapters = true).chapters
                 chapter = list.lastOrNull()
                 "${list.size} chapters"
             }
