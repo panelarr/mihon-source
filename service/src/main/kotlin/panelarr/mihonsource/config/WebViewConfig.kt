@@ -38,12 +38,16 @@ data class WebViewLimits(
         }
 
         /**
-         * The limits for a browser set later, while `MIHON_WEBVIEW_URL` isn't set. Nothing uses
-         * them yet, so an invalid one doesn't stop the start: all of them get their defaults.
+         * The limits for a browser set later: those of [webView], the one from the start. Without
+         * one nothing uses them yet, so an invalid one doesn't stop the start: all of them get
+         * their defaults.
          */
-        fun fromEnvUnused(value: (String) -> String?): WebViewLimits =
+        fun fromEnv(
+            webView: WebViewConfig?,
+            value: (String) -> String?,
+        ): WebViewLimits =
             try {
-                fromEnv(value)
+                webView?.limits ?: fromEnv(value)
             } catch (e: IllegalStateException) {
                 log.warn("Using the default browser limits: {}", e.message)
                 WebViewLimits()

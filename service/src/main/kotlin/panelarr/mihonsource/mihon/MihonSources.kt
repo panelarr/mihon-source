@@ -149,9 +149,8 @@ class MihonSources(
         started: Long,
         error: Throwable,
     ): StatusException? {
-        if (SourceErrors.siteAnswered(error)) return null
-        // A call that never reached the source has no WebView to blame.
-        if (error is StatusException && SourceErrors.isTitleBusy(error)) return null
+        // A call that never reached the source has no WebView to blame either.
+        if (SourceErrors.siteAnswered(error) || (error is StatusException && SourceErrors.isTitleBusy(error))) return null
         webViewOutage(sourceId, started)?.let {
             return if (browser.changedSince(started)) SourceErrors.webViewChanged() else SourceErrors.webViewUnavailable(it)
         }
@@ -159,17 +158,12 @@ class MihonSources(
         if (SourceErrors.transportFailed(error) || SourceErrors.alreadyDefinite(error)) return null
         // The extension's own withTimeout throws the same type, but before the call's time is up.
         if (error is TimeoutCancellationException && System.nanoTime() - started >= callTimeout.toNanos()) return null
-        webViewMissing(sourceId, started)?.let {
-            return if (browser.changedSince(
-                    started,
-                )
-            ) {
-                SourceErrors.webViewChanged()
-            } else {
-                SourceErrors.webViewRefused(it, sourceUnknown = false)
-            }
+        val missing = webViewMissing(sourceId, started)
+        return when {
+            missing == null -> webViewRefusal(sourceId, started)?.let { SourceErrors.webViewRefused(it, sourceUnknown = true) }
+            browser.changedSince(started) -> SourceErrors.webViewChanged()
+            else -> SourceErrors.webViewRefused(missing, sourceUnknown = false)
         }
-        return webViewRefusal(sourceId, started)?.let { SourceErrors.webViewRefused(it, sourceUnknown = true) }
     }
 
     fun toProto(source: MihonSource): ProtoSource =

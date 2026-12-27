@@ -8,13 +8,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.job
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -74,6 +71,11 @@ class CdpBrowser(
         @Volatile var lastUsed: Instant = Instant.EPOCH
         val users = AtomicInteger()
         val cookies = ContextCookies()
+
+        fun release(at: Instant) {
+            lastUsed = at
+            users.decrementAndGet()
+        }
     }
 
     private val log = LoggerFactory.getLogger(CdpBrowser::class.java)
@@ -97,11 +99,8 @@ class CdpBrowser(
 
     @Volatile private var closing = false
 
-    /** Another browser, or none, took this one's place. */
-    @Volatile private var retired = false
-
     /** The [hold]s running now. */
-    private val leases: MutableSet<Job> = ConcurrentHashMap.newKeySet()
+    private val leases = BrowserLeases()
 
     @Volatile private var status: Status? = null
 
@@ -191,47 +190,25 @@ class CdpBrowser(
     suspend fun connection(): CdpConnection {
         current?.takeIf { it.isOpen }?.let { return it }
         return connectLock.withLock {
-            if (closing) throw closedError()
+            if (closing) throw leases.closedError()
             current?.takeIf { it.isOpen } ?: connect().also { fresh ->
                 // Set first: then either this sees [closing], or [close] sees the connection.
                 current = fresh
                 // [close] ran while connecting: don't leave the new connection behind.
                 if (closing) {
                     fresh.close()
-                    throw closedError()
+                    throw leases.closedError()
                 }
             }
         }
     }
-
-    private fun closedError() =
-        if (retired) BrowserChangedException() else WebViewUnavailableException("the browser connection was shut down")
 
     /**
      * Runs [block], work that uses this browser's pages, as one that holds on to the browser.
      * Once the browser is [retired][retire] the block is cancelled, its clean-up still finds the
      * connection open, and this fails with [BrowserChangedException], as every later call does.
      */
-    suspend fun <T> hold(block: suspend () -> T): T {
-        val caller = currentCoroutineContext()
-        try {
-            return coroutineScope {
-                val lease = currentCoroutineContext().job
-                leases += lease
-                lease.invokeOnCompletion { leases -= lease }
-                // After it's listed: either this sees [retired], or [retire] sees the lease.
-                if (retired) throw closedError()
-                block()
-            }
-        } catch (e: CancellationException) {
-            // Cancelled itself: that comes first, whatever happened to the browser.
-            caller.ensureActive()
-            throw if (retired) closedError() else e
-        } catch (e: WebViewUnavailableException) {
-            // The connection closed under work that took too long to end.
-            throw if (retired) closedError() else e
-        }
-    }
+    suspend fun <T> hold(block: suspend () -> T): T = leases.hold(block)
 
     /**
      * Ends this browser's use for good, as another one (or none) took its place. From now on
@@ -241,29 +218,27 @@ class CdpBrowser(
      * ends when everything is let go (or an extension's code still isn't after as long again).
      */
     fun retire(): Job {
-        retired = true
+        leases.retire()
         closing = true
         gauges?.close()
         // Without an open connection there are only attempts to connect. (With one, its reader is such a call too.)
         if (ownsClient && current?.isOpen != true) http.dispatcher.cancelAll()
-        leases.forEach { it.cancel(CancellationException("the browser was changed")) }
+        leases.cancel()
         // [close] cancels the scope, this included, and there is more to do after it.
         return scope.launch {
             withContext(NonCancellable) {
-                val ended = leasesEnd()
+                val ended = leases.awaitEnd(DRAIN_TIMEOUT)
                 close()
                 if (!ended) {
                     log.debug("Work in the browser at {} didn't end in time", address)
                     // A browser that hangs never answers the goodbye either.
                     if (ownsClient) http.dispatcher.cancelAll()
                     // Without a connection only an extension's own code can still take its time.
-                    leasesEnd()
+                    leases.awaitEnd(DRAIN_TIMEOUT)
                 }
             }
         }
     }
-
-    private suspend fun leasesEnd(): Boolean = withTimeoutOrNull(DRAIN_TIMEOUT.toMillis()) { leases.toList().joinAll() } != null
 
     /**
      * Opens a page, runs [block] with it and closes it. With a [contextKey] the page opens
@@ -317,10 +292,10 @@ class CdpBrowser(
             } finally {
                 openPages.decrementAndGet()
                 withContext(NonCancellable) { page.close() }
-                context?.let(::release)
+                context?.release(now())
             }
         } catch (e: WebViewException) {
-            count(e)
+            metrics?.count(e)
             throw e
         } finally {
             pages.release()
@@ -339,14 +314,9 @@ class CdpBrowser(
         } catch (
             @Suppress("TooGenericExceptionCaught") e: Exception,
         ) {
-            context?.let(::release)
+            context?.release(now())
             throw e
         }
-    }
-
-    private fun release(context: Context) {
-        context.lastUsed = now()
-        context.users.decrementAndGet()
     }
 
     /** Closes [contextKey]'s browser context now, if it's open and unused. */
@@ -366,7 +336,7 @@ class CdpBrowser(
     override fun close() {
         closing = true
         scope.cancel()
-        current?.let { if (retired) it.close(closedError()) else it.close() }
+        current?.let { if (leases.retired) it.close(leases.closedError()) else it.close() }
         current = null
         contexts.clear()
         if (ownsClient) {
@@ -392,7 +362,7 @@ class CdpBrowser(
             return connection
         } catch (e: WebViewUnavailableException) {
             // Given up because of a [close], which isn't the browser's failure.
-            if (closing) throw closedError()
+            if (closing) throw leases.closedError()
             metrics?.webViewFailure("connect")
             if (status?.up != false) log.warn("Can't reach the browser service at {}: {}", address, e.message)
             status = Status(up = false, error = e.message, checkedAt = now())
@@ -575,17 +545,6 @@ class CdpBrowser(
         }
     }
 
-    private fun count(e: WebViewException) {
-        val kind =
-            when (e) {
-                is CdpTimeoutException -> "timeout"
-                is CdpLoadException -> "load"
-                is CdpProtocolException -> "protocol"
-                else -> return // Connect failures and drops are counted where they happen.
-            }
-        metrics?.webViewFailure(kind)
-    }
-
     companion object {
         val CONNECT_TIMEOUT: Duration = Duration.ofSeconds(5)
         val CHECK_TIMEOUT: Duration = Duration.ofSeconds(3)
@@ -609,4 +568,15 @@ class CdpBrowser(
                 .pingInterval(PING_SECONDS, TimeUnit.SECONDS)
                 .build()
     }
+}
+
+private fun Metrics.count(e: WebViewException) {
+    val kind =
+        when (e) {
+            is CdpTimeoutException -> "timeout"
+            is CdpLoadException -> "load"
+            is CdpProtocolException -> "protocol"
+            else -> return // Connect failures and drops are counted where they happen.
+        }
+    webViewFailure(kind)
 }

@@ -303,6 +303,28 @@ class BrowserHolderTest {
     }
 
     @Test
+    fun `what is asked for after a change goes to the new browser, even while the old page is still closing`() {
+        val a = fake()
+        val b = fake()
+        val (holder, _) = holder(a.url)
+        val (view, seen) = view()
+        view.loadUrl("http://site.example/held")
+        eventually("the page loads") { a.navigated().isNotEmpty() }
+        // The old browser hangs, so its page only goes once nobody waits for it any more.
+        a.handler = { FakeCdp.Ignore }
+        view.loadUrl("http://site.example/before")
+        val done = holder.apply(b.url)
+        view.loadUrl("http://site.example/after")
+        view.evaluateJavascript("1") {}
+        assertFalse(done.isCompleted)
+
+        while (true) if (seen.next() == "finished http://site.example/after") break
+        done.awaitEnd()
+        assertEquals(listOf("http://site.example/after"), b.navigated())
+        eventually("the script ran there too") { b.sent("Runtime.evaluate").any { it.params["expression"]?.jsonPrimitive?.content == "1" } }
+    }
+
+    @Test
     fun `an invalid address changes nothing`() {
         val a = fake()
         val (holder, _) = holder(a.url)

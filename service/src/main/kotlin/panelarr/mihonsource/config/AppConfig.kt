@@ -139,7 +139,7 @@ data class AppConfig(
                 cacheMaxBytes = (number("MIHON_CACHE_MAX_MB") ?: DEFAULT_CACHE_MB) * MB,
                 jobHistory = number("MIHON_JOB_HISTORY")?.toInt() ?: DEFAULT_JOB_HISTORY,
                 webView = webView,
-                webViewLimits = webView?.limits ?: WebViewLimits.fromEnvUnused(::value),
+                webViewLimits = WebViewLimits.fromEnv(webView, ::value),
             )
         }
     }

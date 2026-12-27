@@ -2,6 +2,7 @@
 
 package panelarr.mihonsource.webview
 
+import android.webkit.WebView
 import java.io.IOException
 
 /** Something went wrong talking to the browser service. */
@@ -18,6 +19,9 @@ open class WebViewUnavailableException(
 
 /** The browser was replaced or turned off while it was in use, so what ran in it ended. The next try uses the new one. */
 class BrowserChangedException : WebViewUnavailableException("the browser service was changed or turned off meanwhile")
+
+/** There's no browser: it was turned off after the view was made. */
+class NoBrowserException : WebViewException(WebView.MESSAGE_UNSUPPORTED)
 
 /** A command, or a page load, took longer than allowed. */
 class CdpTimeoutException(
