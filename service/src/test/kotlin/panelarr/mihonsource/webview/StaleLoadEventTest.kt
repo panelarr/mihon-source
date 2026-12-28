@@ -175,14 +175,42 @@ class StaleLoadEventTest {
         assertNothingMore()
     }
 
+    /** A javascript: URL, a 204, a download and an overridden redirect are all aborted navigations. */
+    private val aborted get() = result("loaderId" to "never", "errorText" to "net::ERR_ABORTED")
+
     @Test
-    fun `a page that moves on by itself instead of loading what was asked still finishes`() {
-        val view = viewStillLoading { result("loaderId" to "never", "errorText" to "net::ERR_ABORTED") }
+    fun `the page before still finishes when the next load opens no page`() {
+        val view = viewStillLoading { aborted }
         view.loadUrl(NEXT)
         val session = awaitNavigation(NEXT)
 
         emit(session, loadFired)
+
+        assertEquals("finished $FIRST", next())
         assertNothingMore()
+    }
+
+    @Test
+    fun `the page before still finishes when its load event is ahead of the aborted answer`() {
+        val view =
+            viewStillLoading { session ->
+                emit(session, loadFired)
+                aborted
+            }
+        view.loadUrl(NEXT)
+
+        assertEquals("finished $FIRST", next())
+        assertNothingMore()
+    }
+
+    @Test
+    fun `a page that moves on by itself instead of loading what was asked still finishes`() {
+        val view = viewStillLoading { aborted }
+        view.loadUrl(NEXT)
+        val session = awaitNavigation(NEXT)
+
+        emit(session, loadFired)
+        assertEquals("finished $FIRST", next())
         emit(session, navigated(OWN, "own"), loadFired)
 
         assertEquals("finished $OWN", next())

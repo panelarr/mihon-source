@@ -226,10 +226,14 @@ internal class CdpWebView(
         val answer = CompletableDeferred<Answer>()
     }
 
-    /** [loaderId] is the new document's, or null within the same document or when it [failed] without one. */
+    /**
+     * [loaderId] is the new document's, or null within the same document or when it [failed] without one.
+     * [aborted] is a failed one that opened no page, so the page before is still the page.
+     */
     private data class Answer(
         val loaderId: String?,
         val failed: Boolean = false,
+        val aborted: Boolean = false,
     )
 
     /** A page event, with the navigation sent last before it and what the main frame had shown since. */
@@ -241,7 +245,8 @@ internal class CdpWebView(
         /**
          * Runs [block] for a load event, with the load it answers, unless it's the page's before: after a
          * navigation to a new document, one counts only once the main frame has shown that document.
-         * When the navigation came to nothing, whatever the page showed since is its own doing.
+         * After an aborted navigation the page before goes on loading, and its event counts. When the
+         * navigation otherwise came to nothing, whatever the page showed since is its own doing.
          */
         suspend fun ifNotStale(block: suspend (Load?) -> Unit) {
             val sent = sent ?: return block(null)
@@ -249,7 +254,7 @@ internal class CdpWebView(
             val answer = sent.answer.await()
             when {
                 !answer.failed && (answer.loaderId == null || answer.loaderId in shown) -> block(sent.load)
-                answer.failed && shown.isNotEmpty() -> block(null)
+                answer.aborted || (answer.failed && shown.isNotEmpty()) -> block(null)
             }
         }
     }
@@ -811,8 +816,14 @@ internal class CdpWebView(
                 binding.cookies?.pullQuietly(page)
             } catch (e: CdpLoadException) {
                 val text = e.message.orEmpty().substringAfter("load: ")
-                // An aborted load was replaced or cancelled on purpose (stopLoading, an overridden redirect).
-                if ("ERR_ABORTED" !in text) failed(load, errorCode(text), text) else loading.compareAndSet(load, null)
+                // Aborted: no page came of it (a javascript: URL, a 204, a download, an overridden redirect), or it was
+                // replaced. No error for that, as on Android.
+                if ("ERR_ABORTED" !in text) {
+                    failed(load, errorCode(text), text)
+                } else {
+                    sent?.answer?.complete(Answer(loaderId = null, failed = true, aborted = true))
+                    loading.compareAndSet(load, null)
+                }
             } catch (e: CdpTimeoutException) {
                 failed(load, WebViewClient.ERROR_TIMEOUT, e.message.orEmpty())
             } catch (e: CdpProtocolException) {
