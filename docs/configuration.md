@@ -75,11 +75,15 @@ The browser can be turned on, moved and turned off without a restart, on the Int
 | `{"setting": {"url": ""}}` | No browser, whatever `MIHON_WEBVIEW_URL` says |
 | `{}` | Forgets the stored setting: `MIHON_WEBVIEW_URL` applies again |
 
-A stored address or "off" overrides `MIHON_WEBVIEW_URL` and survives restarts. It takes effect at once: calls that are using the previous browser end with an error that says to try again, and later ones use the new one. The address isn't connected to before it's saved, so try it first: **Test address**, or `POST /v1/admin/browser/test` with `{"url": "…"}`, which opens a page in it without using it for anything else (it follows no redirect).
+A stored address or "off" overrides `MIHON_WEBVIEW_URL` and survives restarts. It takes effect at once: calls that are using the previous browser end with an error that says to try again, and later ones use the new one. The address isn't connected to before it's saved, so try it first: **Test address**, or `POST /v1/admin/browser/test` with `{"url": "…"}`, which opens a page in it without using it for anything else.
+
+The address is never followed to another place. When it answers with a redirect (to `https://`, say), the test and the browser's status say so, whether the address was stored, is being tried or comes from `MIHON_WEBVIEW_URL`: set the address it redirects to instead.
 
 Over the API, an address must be an `http(s)://` or `ws(s)://` URL without credentials (`user:password@`), query or fragment. A browser that needs a token in the query has to be a `ws(s)://` address in `MIHON_WEBVIEW_URL`, with nothing stored (over `http(s)://` the query isn't sent). A `PUT` with a field that isn't listed above is refused. `GetBrowser` shows the address in use without credentials, query or fragment, and says in `addressSource` whether it's stored, from the environment or there's none; of the environment's address it leaves out the path too (`/…`), which may hold a token. A stored value that can't be used (the file was changed by hand, say) is ignored with a warning, and the environment's applies. The `MIHON_WEBVIEW_MAX_PAGES` and timeout settings apply to every address.
 
 **Keep the DevTools port internal.** CDP has no authentication: anyone who reaches the port controls the browser and everything open in it: every source's cookies and logins in their contexts, pages through every source's proxy, and files the browser can read. Never publish it (no `ports:` in compose); put the browser on a network only mihon-source can reach, run it as non-root with a memory limit. If Chromium's sandbox is off in the container, the container is the boundary.
+
+Messages from the browser aren't limited in size (very large pages can need a few hundred MiB for a moment), so only use a browser service you run yourself.
 
 **What the proxy covers.** A source's pages load through its profile's proxy, and a page whose source can't be told isn't loaded at all. Chromium's WebRTC is the exception: a page's script can use it to send UDP past the proxy and learn the browser's own address. If that matters, start Chromium with `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`, or give its container no route out other than the proxy.
 

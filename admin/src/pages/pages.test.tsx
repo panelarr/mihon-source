@@ -537,6 +537,38 @@ describe("integrations", () => {
     app.dispose();
   });
 
+  it("ties the hint to the address field", async () => {
+    const app = renderApp("/integrations");
+    const section = (await screen.findByRole("heading", { name: "Browser service" })).closest("section") as HTMLElement;
+    const input = await within(section).findByLabelText("Browser address");
+    expect(input).toHaveAccessibleDescription(/without credentials, query or fragment/);
+    app.dispose();
+  });
+
+  it.each(["Save", "Test address"])("marks an address refused on %s as invalid until it's changed", async (button) => {
+    const app = renderApp("/integrations");
+    const section = (await screen.findByRole("heading", { name: "Browser service" })).closest("section") as HTMLElement;
+    const input = await within(section).findByLabelText("Browser address");
+    await userEvent.type(input, "http://alice:secret@webview.example");
+    expect(input).not.toHaveAttribute("aria-invalid");
+    await userEvent.click(within(section).getByRole("button", { name: button }));
+    await waitFor(() => expect(input).toHaveAttribute("aria-invalid", "true"));
+    await userEvent.type(input, "x");
+    expect(input).not.toHaveAttribute("aria-invalid");
+    app.dispose();
+  });
+
+  it("doesn't call an address invalid when saving it failed for another reason", async () => {
+    server.use(http.put("*/admin/browser", () => HttpResponse.json({ message: "can't store it" }, { status: 500 })));
+    const app = renderApp("/integrations");
+    const section = (await screen.findByRole("heading", { name: "Browser service" })).closest("section") as HTMLElement;
+    const input = await within(section).findByLabelText("Browser address");
+    await userEvent.type(input, "http://webview.example:9222{Enter}");
+    expect(await within(section).findByRole("alert")).toHaveTextContent("can't store it");
+    expect(input).not.toHaveAttribute("aria-invalid");
+    app.dispose();
+  });
+
   it("shows the API's error when a solver is still in use", async () => {
     const app = renderApp("/integrations");
     const row = (await screen.findByText("Main solver")).closest("tr") as HTMLElement;
