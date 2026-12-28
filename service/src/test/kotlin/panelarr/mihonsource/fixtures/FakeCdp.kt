@@ -54,6 +54,9 @@ class FakeCdp : AutoCloseable {
     private val ids = AtomicInteger()
     private val lastSeen = ConcurrentHashMap<WebSocket, Pair<String, Long>>()
 
+    /** The loader of the latest navigation in each session. */
+    private val loaders = ConcurrentHashMap<String, String>()
+
     val commands = CopyOnWriteArrayList<Command>()
 
     /** Host headers of every HTTP request, discovery and WebSocket upgrade alike. */
@@ -80,13 +83,20 @@ class FakeCdp : AutoCloseable {
 
     /**
      * Sent after the answer to a command, e.g. load events after `Page.navigate`. Return the
-     * events as (method, params) pairs.
+     * events as (method, params) pairs. A main frame's `Page.frameNavigated` without a
+     * `loaderId`, here or in [emit], shows the session's latest navigation.
      */
     @Volatile var after: (Command) -> List<Pair<String, JsonObject>> = { command ->
-        if (command.method ==
-            "Page.navigate"
-        ) {
-            listOf("Page.loadEventFired" to buildJsonObject { put("timestamp", JsonPrimitive(1)) })
+        if (command.method == "Page.navigate") {
+            val frame =
+                buildJsonObject {
+                    put("id", JsonPrimitive("frame"))
+                    put("url", JsonPrimitive(command.params.text("url")))
+                }
+            listOf(
+                "Page.frameNavigated" to buildJsonObject { put("frame", frame) },
+                "Page.loadEventFired" to buildJsonObject { put("timestamp", JsonPrimitive(1)) },
+            )
         } else {
             emptyList()
         }
@@ -129,18 +139,37 @@ class FakeCdp : AutoCloseable {
     /** Commands received with this method. */
     fun sent(method: String): List<Command> = commands.filter { it.method == method }
 
+    private fun event(
+        method: String,
+        params: JsonObject,
+        sessionId: String?,
+    ): String =
+        buildJsonObject {
+            put("method", JsonPrimitive(method))
+            put("params", shown(method, params, sessionId))
+            sessionId?.let { put("sessionId", JsonPrimitive(it)) }
+        }.toString()
+
+    /** [params] with the loader Chromium would name, where a test didn't say. */
+    private fun shown(
+        method: String,
+        params: JsonObject,
+        sessionId: String?,
+    ): JsonObject {
+        val frame = params["frame"] as? JsonObject
+        val loader = sessionId?.let(loaders::get)
+        if (method != "Page.frameNavigated" || frame == null || loader == null) return params
+        if ("parentId" in frame || "loaderId" in frame) return params
+        return JsonObject(params + ("frame" to JsonObject(frame + ("loaderId" to JsonPrimitive(loader)))))
+    }
+
     /** Sends an event to every open connection. */
     fun emit(
         method: String,
         params: JsonObject = JsonObject(emptyMap()),
         sessionId: String? = null,
     ) {
-        val message =
-            buildJsonObject {
-                put("method", JsonPrimitive(method))
-                put("params", params)
-                sessionId?.let { put("sessionId", JsonPrimitive(it)) }
-            }.toString()
+        val message = event(method, params, sessionId)
         sockets.forEach { it.send(message) }
     }
 
@@ -272,15 +301,13 @@ class FakeCdp : AutoCloseable {
                         return
                     }
                 }
+            if (command.method == "Page.navigate" && command.sessionId != null) {
+                val loader = (answer as? Result)?.result?.get("loaderId") as? JsonPrimitive
+                if (loader != null) loaders[command.sessionId] = loader.content
+            }
             webSocket.send(reply.toString())
             after(command).forEach { (method, params) ->
-                webSocket.send(
-                    buildJsonObject {
-                        put("method", JsonPrimitive(method))
-                        put("params", params)
-                        command.sessionId?.let { put("sessionId", JsonPrimitive(it)) }
-                    }.toString(),
-                )
+                webSocket.send(event(method, params, command.sessionId))
             }
         }
 

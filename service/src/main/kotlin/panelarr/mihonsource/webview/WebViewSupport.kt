@@ -264,7 +264,8 @@ internal object WebViewCookies {
     ) {
         try {
             store(url, page.send("Network.getCookies", buildJsonObject { put("urls", jsonArrayOf(JsonPrimitive(url))) }))
-        } catch (e: CdpProtocolException) {
+        } catch (e: WebViewException) {
+            // Refused or not answered in time: the page is loaded all the same.
             log.debug("Couldn't read the page's cookies: {}", e.message)
         }
     }

@@ -2,8 +2,9 @@
 
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type FormEvent, useMemo, useRef, useState } from "react";
+import { type FormEvent, useId, useMemo, useRef, useState } from "react";
 import { api, unwrap } from "../api/client";
+import { ApiError } from "../api/errors";
 import type {
   Assignment,
   Browser,
@@ -206,11 +207,17 @@ function BrowserAddress({ browser, onChanged }: { browser: Browser; onChanged: (
     change.mutate({ url: address.trim() });
   };
   const off = stored && !browser.configured;
+  const hintId = useId();
+  // The service turned the address itself down, whether it was to be tested or saved.
+  const refused = [test.error, change.error].some(
+    (error) => error instanceof ApiError && error.grpcCode === "INVALID_ARGUMENT",
+  );
   return (
     <form className="form-grid browser-address" onSubmit={submit}>
       <p className="muted small">{addressOrigin(browser)}</p>
       <Field
         label="Browser address"
+        hintId={hintId}
         hint="The DevTools address, http(s):// or ws(s)://, without credentials, query or fragment. Test it before saving. A change ends the calls using the browser."
       >
         <input
@@ -219,6 +226,8 @@ function BrowserAddress({ browser, onChanged }: { browser: Browser; onChanged: (
           required
           autoComplete="off"
           spellCheck={false}
+          aria-describedby={hintId}
+          aria-invalid={refused || undefined}
           // What's typed while a change runs would be lost when its answer comes.
           readOnly={change.isPending}
           value={address}

@@ -43,7 +43,18 @@ export function Badge({ tone = "neutral", children, title }: { tone?: Tone; chil
   );
 }
 
-export function Field({ label, hint, children }: { label: ReactNode; hint?: ReactNode; children: ReactNode }) {
+/** `hintId` names the hint, for a control to point its `aria-describedby` at. */
+export function Field({
+  label,
+  hint,
+  hintId,
+  children,
+}: {
+  label: ReactNode;
+  hint?: ReactNode;
+  hintId?: string;
+  children: ReactNode;
+}) {
   return (
     <div className="field">
       {/* biome-ignore lint/a11y/noLabelWithoutControl: the control is passed as children. */}
@@ -51,7 +62,11 @@ export function Field({ label, hint, children }: { label: ReactNode; hint?: Reac
         <span className="field-label">{label}</span>
         {children}
       </label>
-      {hint ? <span className="field-hint">{hint}</span> : null}
+      {hint ? (
+        <span className="field-hint" id={hintId}>
+          {hint}
+        </span>
+      ) : null}
     </div>
   );
 }

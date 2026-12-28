@@ -16,6 +16,14 @@ import kotlin.coroutines.resumeWithException
 /** Far more than Chromium's `/json/version` takes, which is a few hundred bytes. */
 private const val MAX_VERSION_BYTES = 64L * 1024
 
+internal val REDIRECTS = 300..399
+
+/** The browser's address answered with a redirect. Where to isn't said: it may hold a secret. */
+internal fun redirected(code: Int) =
+    WebViewUnavailableException(
+        "the browser's address answered with a redirect (HTTP $code), which isn't followed: set the address of the browser itself",
+    )
+
 /**
  * The body of `/json/version`. Whatever answers there may never finish, or not stop: the
  * whole call is limited to [timeout], and the body in size. It runs on the client's own
@@ -48,6 +56,7 @@ internal suspend fun OkHttpClient.fetchVersion(
     }
 
 private fun versionBody(response: Response): String {
+    if (response.code in REDIRECTS) throw redirected(response.code)
     if (!response.isSuccessful) {
         throw WebViewUnavailableException("the browser answered HTTP ${response.code} on /json/version")
     }
