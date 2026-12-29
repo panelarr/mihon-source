@@ -419,6 +419,55 @@ class SolverApiCallsTest {
     }
 
     @Test
+    fun `a leading language code doesn't count as the part of the site by itself`() {
+        site = { challenge() }
+        page = { if ("/api/" in it) viewerPage(REFUSAL) else "<p>page</p>" }
+
+        for (language in listOf("en", "pt-BR", "zh_Hans", "es-419", "fil")) {
+            assertFailsWith<ChallengeException> { call("/$language/api/1") }
+            assertFailsWith<ChallengeException> { call("/$language/api/2") }
+            assertEquals(200, call("/$language/title/1").code)
+        }
+
+        assertEquals(10, solved.size)
+        assertTrue(solved.none { it.endsWith("/api/2") })
+    }
+
+    @Test
+    fun `only an error object from the solver starts a pause`() {
+        site = { challenge() }
+        val pages =
+            mapOf(
+                "/a/1" to "<html><body>Home</body></html>",
+                "/b/1" to "<html><head><title>Just a moment...</title></head></html>",
+                "/c/1" to "",
+            )
+        page = { pages[it] ?: "<p>page</p>" }
+
+        assertFailsWith<ChallengeException> { call("/a/1") { header("Accept", "application/json") } }
+        assertFailsWith<ChallengeException> { call("/b/1") }
+        call("/c/1")
+
+        for (part in listOf("a", "b", "c")) assertEquals(200, call("/$part/2").code, part)
+    }
+
+    @Test
+    fun `a refusal after solving that is no error object starts no pause`() {
+        val members =
+            MockResponse
+                .Builder()
+                .code(403)
+                .body("<p>Members only</p>")
+                .build()
+        site = { if (cleared(it)) members else challenge() }
+
+        assertEquals(403, call("/title/1").code)
+        assertEquals(403, call("/title/2").code)
+
+        assertEquals(listOf("/title/1", "/title/2"), solved.toList())
+    }
+
+    @Test
     fun `pages that need the solver's copy still get it while API calls don't ask`() {
         site = { challenge() }
         page = { "<html><body>$it</body></html>" }

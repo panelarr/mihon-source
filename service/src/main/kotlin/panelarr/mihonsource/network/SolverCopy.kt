@@ -42,6 +42,13 @@ internal object SolverCopy {
         }
     }
 
+    /** Whether the site answered the solver with an error object. */
+    fun isError(solution: Solution): Boolean = solution.html?.let(BrowserViewer::rawText)?.let(::isError) == true
+
+    /** Whether [response] is an error object. */
+    fun isError(response: Response): Boolean =
+        runCatching { response.peekBody(PEEK_BYTES).string() }.getOrNull()?.let { isError(it.removePrefix("\uFEFF")) } == true
+
     /** [solution]'s page as the answer to [request], when [problem] has none. */
     fun response(
         request: Request,
@@ -116,6 +123,9 @@ internal object SolverCopy {
         }
 
     private const val HTTP_OK = 200
+
+    /** How much of a response is read to tell an error object; they are small. */
+    private const val PEEK_BYTES = 64L * 1024
     private val SUCCESS = 200..299
     private val ERRORS = 300..599
     private val FAILED_STATUSES = 400..599

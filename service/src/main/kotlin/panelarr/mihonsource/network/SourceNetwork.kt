@@ -271,13 +271,7 @@ class SourceNetwork(
 
         val copyable = SolverCopy.couldAnswer(request)
         val site = SolverPauses.Site(solver.id, solver.url, profile.proxy, host)
-        val part =
-            SolverPauses.Part(
-                site,
-                request.url.pathSegments
-                    .first()
-                    .takeIf { copyable },
-            )
+        val part = SolverPauses.Part(site, SolverPauses.pathPart(request.url).takeIf { copyable })
         val round = Round(call, solver, profile.proxy, part)
         val copyWanted = solver.asResponseFallback && copyable
         refusePaused(round, copyWanted)
@@ -297,7 +291,7 @@ class SourceNetwork(
             passed = !Challenges.isChallenge(retried) && (solution.challengeFound || !Challenges.isCandidate(retried))
             if (passed) networks.solverPauses.passed(round.part.site)
             if (!Challenges.isChallenge(retried)) {
-                if (!passed) networks.solverPauses.foundNothing(round.part)
+                if (!passed && SolverCopy.isError(retried)) networks.solverPauses.foundNothing(round.part)
                 LastAnswer.note(call, retried, LastAnswer.Way.AFTER_SOLVING)
                 return retried
             }
@@ -353,7 +347,8 @@ class SourceNetwork(
             LastAnswer.note(round.call, response, LastAnswer.Way.SOLVER_COPY)
             return response
         }
-        if (!own.challengeFound) networks.solverPauses.foundNothing(round.part)
+        // A copy that could have been the answer says little unless the site answered it with an error.
+        if (!own.challengeFound && (!copyWanted || SolverCopy.isError(own))) networks.solverPauses.foundNothing(round.part)
         val found = if (own.challengeFound) "" else " (it found no challenge)"
         throw ChallengeException("${round.part.site.host} still answers with an anti-bot challenge after asking the solver$found; $problem")
     }

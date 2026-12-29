@@ -2,6 +2,7 @@
 
 package panelarr.mihonsource.network
 
+import okhttp3.HttpUrl
 import java.time.Duration
 
 /**
@@ -23,7 +24,7 @@ class SolverPauses(
         val host: String,
     )
 
-    /** [path] is the first segment of the URL's path; null for all requests no copy could answer. */
+    /** [path] is from [pathPart]; null for all requests no copy could answer. */
     data class Part(
         val site: Site,
         val path: String?,
@@ -78,5 +79,14 @@ class SolverPauses(
         private const val LIMIT = 1000
         private const val INITIAL_CAPACITY = 16
         private const val LOAD_FACTOR = 0.75f
+
+        /** A language or locale, such as `en`, `pt-br` or `es-419`, as sites put them before their paths. */
+        private val LANGUAGE = Regex("([a-z]{2}([-_]([a-z]{2}|[a-z]{4}|[0-9]{3}))?)|fil", RegexOption.IGNORE_CASE)
+
+        /** The first segment of [url]'s path, and the one after it too when the first is a language. */
+        fun pathPart(url: HttpUrl): String {
+            val segments = url.pathSegments
+            return segments.take(if (LANGUAGE.matches(segments.first())) 2 else 1).joinToString("/")
+        }
     }
 }
