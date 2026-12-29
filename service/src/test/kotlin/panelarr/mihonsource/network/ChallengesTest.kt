@@ -55,6 +55,14 @@ class ChallengesTest {
     }
 
     @Test
+    fun `a challenge page labelled as JSON is still one`() {
+        val page = "\n<html><head><title>Just a moment...</title></head></html>"
+        assertTrue(Challenges.isChallenge(response(403, page, "Server" to "cloudflare", "Content-Type" to "application/json")))
+        // A JSON refusal stays one behind a byte order mark.
+        assertFalse(Challenges.isChallenge(response(403, "\uFEFF{}", "Server" to "cloudflare", "Content-Type" to "text/html")))
+    }
+
+    @Test
     fun `peeking leaves the body readable`() {
         val response = response(403, "<title>Just a moment...</title>")
         assertTrue(Challenges.isChallenge(response))

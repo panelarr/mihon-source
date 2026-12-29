@@ -66,7 +66,9 @@ object Challenges {
                 ?.toMediaTypeOrNull()
                 ?.subtype
                 ?.lowercase()
-        val start = body?.trimStart()?.firstOrNull()
+        val start = body?.removePrefix("\uFEFF")?.trimStart()?.firstOrNull()
+        // A page is a page, whatever it is labelled as.
+        if (start == '<') return false
         return subtype == "json" || subtype?.endsWith("+json") == true || start == '{' || start == '['
     }
 

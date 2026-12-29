@@ -102,6 +102,9 @@ class SolverClient(
     /** Solves waiting for their turn. */
     internal fun queued(): Int = inFlight.values.count { !it.started }
 
+    /** Solves not yet dealt with, those nobody waits for any more among them. */
+    internal fun unfinished(): Int = inFlight.size
+
     /** Requests waiting for a solve. */
     internal fun waiting(): Int = inFlight.values.sumOf { it.waiters.size }
 

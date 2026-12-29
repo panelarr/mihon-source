@@ -269,8 +269,17 @@ class SourceNetwork(
         }
         response.close()
 
-        val round = Round(call, solver, profile.proxy, SolverPauses.Site(solver.id, solver.url, profile.proxy, host))
-        val copyWanted = solver.asResponseFallback && SolverCopy.couldAnswer(request)
+        val copyable = SolverCopy.couldAnswer(request)
+        val site = SolverPauses.Site(solver.id, solver.url, profile.proxy, host)
+        val part =
+            SolverPauses.Part(
+                site,
+                request.url.pathSegments
+                    .first()
+                    .takeIf { copyable },
+            )
+        val round = Round(call, solver, profile.proxy, part)
+        val copyWanted = solver.asResponseFallback && copyable
         refusePaused(round, copyWanted)
         val url = request.url.toString()
         val solution = solved(round) { networks.solvers.solve(solver, url, host, profile.proxy, it) }
@@ -286,9 +295,9 @@ class SourceNetwork(
                     .build()
             val retried = chain.proceed(retry)
             passed = !Challenges.isChallenge(retried) && (solution.challengeFound || !Challenges.isCandidate(retried))
-            if (passed) networks.solverPauses.passed(round.site)
+            if (passed) networks.solverPauses.passed(round.part.site)
             if (!Challenges.isChallenge(retried)) {
-                if (!passed) networks.solverPauses.foundNothing(round.site)
+                if (!passed) networks.solverPauses.foundNothing(round.part)
                 LastAnswer.note(call, retried, LastAnswer.Way.AFTER_SOLVING)
                 return retried
             }
@@ -304,16 +313,16 @@ class SourceNetwork(
         val call: Call,
         val solver: SolverSettings,
         val proxy: EffectiveProfile.Proxy?,
-        val site: SolverPauses.Site,
+        val part: SolverPauses.Part,
     )
 
     private fun refusePaused(
         round: Round,
         copyWanted: Boolean,
     ) {
-        if (!networks.solverPauses.isPaused(round.site, copyWanted)) return
+        if (!networks.solverPauses.isPaused(round.part, copyWanted)) return
         throw ChallengeException(
-            "${round.site.host} answered with an anti-bot challenge; the solver found none there a short while ago, " +
+            "${round.part.site.host} answered with an anti-bot challenge; the solver found none there a short while ago, " +
                 "so it isn't asked again for some minutes",
         )
     }
@@ -335,18 +344,18 @@ class SourceNetwork(
                 solution
             } else {
                 refusePaused(round, copyWanted = true)
-                solved(round) { networks.solvers.solvePage(round.solver, url, round.site.host, round.proxy, it) }
+                solved(round) { networks.solvers.solvePage(round.solver, url, round.part.site.host, round.proxy, it) }
             }
         val problem = if (copyWanted) SolverCopy.problem(retry, own) else "the solver's own copy can't answer this request"
         if (problem == null) {
             val response = SolverCopy.response(retry, own)
-            if (response.isSuccessful) networks.solverPauses.copyUsed(round.site)
+            if (response.isSuccessful) networks.solverPauses.copyUsed(round.part)
             LastAnswer.note(round.call, response, LastAnswer.Way.SOLVER_COPY)
             return response
         }
-        if (!own.challengeFound) networks.solverPauses.foundNothing(round.site)
+        if (!own.challengeFound) networks.solverPauses.foundNothing(round.part)
         val found = if (own.challengeFound) "" else " (it found no challenge)"
-        throw ChallengeException("${round.site.host} still answers with an anti-bot challenge after asking the solver$found; $problem")
+        throw ChallengeException("${round.part.site.host} still answers with an anti-bot challenge after asking the solver$found; $problem")
     }
 
     /** Runs [solve] for [round]. The clearance of one that ends after the request gave up is kept. */
@@ -361,7 +370,7 @@ class SourceNetwork(
         try {
             return solve(waiter)
         } catch (e: SolverException) {
-            throw ChallengeException("challenge on ${round.site.host} not solved: ${e.message}", e)
+            throw ChallengeException("challenge on ${round.part.site.host} not solved: ${e.message}", e)
         }
     }
 

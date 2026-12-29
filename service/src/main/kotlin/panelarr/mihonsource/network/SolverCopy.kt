@@ -37,7 +37,7 @@ internal object SolverCopy {
         return when {
             text != null -> if (isError(text)) "the site answered the solver with an error" else null
             Challenges.isChallengePage(html) -> "the solver's page is a challenge too"
-            "json" in accept && "html" !in accept -> "the solver got a web page instead of JSON"
+            "json" in accept && "html" !in accept && "*/*" !in accept -> "the solver got a web page instead of JSON"
             else -> null
         }
     }
@@ -71,20 +71,41 @@ internal object SolverCopy {
 
     /**
      * Whether [text] is a JSON object that only reports an error: it says so, or it has nothing
-     * but the fields such objects are made of.
+     * but the fields such objects are made of. In doubt it isn't one, as a good answer taken for
+     * an error breaks a source that works.
      */
     private fun isError(text: String): Boolean {
         val answer = runCatching { Json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return false
-        val fields = answer.filterValues { !isEmpty(it) }
-        val status = STATUS_FIELDS.firstNotNullOfOrNull { (fields[it] as? JsonPrimitive)?.intOrNull }
-        val state = (fields["status"] as? JsonPrimitive)?.contentOrNull?.lowercase()
-        val success = SUCCESS_FIELDS.firstNotNullOfOrNull { (answer[it] as? JsonPrimitive)?.booleanOrNull }
+        // An empty list or object is an answer too, such as a search without results.
+        val fields = answer.filterValues { it !is JsonNull }
+        val reportsOnly = fields.isNotEmpty() && fields.all { (name, value) -> isReport(name, value) }
+        // `code` is also a field of things that have one, such as a room number.
+        val status =
+            fields.number("status") ?: fields.number("statusCode") ?: fields.number("code").takeIf { reportsOnly }
+        val state = fields.text("status")
+        val success = SUCCESS_FIELDS.firstNotNullOfOrNull { (fields[it] as? JsonPrimitive)?.booleanOrNull }
         return when {
-            success == false || state in FAILED_STATES || status in FAILED_STATUSES || ERROR_FIELDS.any { it in fields } -> true
-            success == true || status in SUCCESS -> false
-            else -> fields.isNotEmpty() && fields.keys.all { it in STATUS_FIELDS || it in MESSAGE_FIELDS }
+            success == false || state in FAILED_STATES || status in FAILED_STATUSES -> true
+            ERROR_FIELDS.any { name -> fields[name]?.let { !isEmpty(it) } == true } -> true
+            success == true || saysSuccess(fields) -> false
+            else -> reportsOnly
         }
     }
+
+    /** Whether the field is one that error objects are made of. A message is one only as text. */
+    private fun isReport(
+        name: String,
+        value: JsonElement,
+    ): Boolean = value is JsonPrimitive && (name in STATUS_FIELDS || name in SUCCESS_FIELDS || (name in MESSAGE_FIELDS && value.isString))
+
+    private fun saysSuccess(fields: Map<String, JsonElement>): Boolean =
+        fields.text("status") in SUCCESS_STATES ||
+            STATUS_FIELDS.any { name -> fields.number(name)?.let { it == 0 || it in SUCCESS } == true } ||
+            MESSAGE_FIELDS.any { fields.text(it) in SUCCESS_STATES }
+
+    private fun Map<String, JsonElement>.number(name: String): Int? = (get(name) as? JsonPrimitive)?.intOrNull
+
+    private fun Map<String, JsonElement>.text(name: String): String? = (get(name) as? JsonPrimitive)?.contentOrNull?.lowercase()
 
     private fun isEmpty(value: JsonElement): Boolean =
         when (value) {
@@ -99,6 +120,7 @@ internal object SolverCopy {
     private val ERRORS = 300..599
     private val FAILED_STATUSES = 400..599
     private val FAILED_STATES = setOf("error", "fail", "failed", "failure")
+    private val SUCCESS_STATES = setOf("true", "ok", "success")
     private val STATUS_FIELDS = listOf("status", "statusCode", "code")
     private val SUCCESS_FIELDS = listOf("success", "ok")
     private val ERROR_FIELDS = listOf("error", "errors")

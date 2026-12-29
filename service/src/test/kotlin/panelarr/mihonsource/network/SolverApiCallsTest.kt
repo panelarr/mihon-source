@@ -26,8 +26,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
 import panelarr.mihonsource.secret.SecretBox
+import java.io.IOException
 import java.nio.file.Path
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -45,12 +49,14 @@ class SolverApiCallsTest {
     /** What the solver's browser shows for a path. */
     private var page: (String) -> String = { viewerPage(REFUSAL) }
     private var solverMessage = NOT_DETECTED
+    private var solverStatus = 200
+    private var beforeSolution: (String) -> Unit = {}
 
     private val solved = Collections.synchronizedList(mutableListOf<String>())
     private val siteServer = server { site(it) }
     private val solverServer = server(::solve)
     private var time = 0L
-    private val network by lazy { network() }
+    private val network by lazy { networks.forSource(1) }
 
     @AfterEach
     fun close() {
@@ -81,13 +87,14 @@ class SolverApiCallsTest {
                 .jsonPrimitive.content
         val path = asked.removePrefix(siteServer.url("/").toString().trimEnd('/'))
         solved += path
+        beforeSolution(path)
         val answer =
             buildJsonObject {
                 put("status", "ok")
                 put("message", solverMessage)
                 putJsonObject("solution") {
                     put("url", asked)
-                    put("status", 200)
+                    put("status", solverStatus)
                     put("userAgent", SOLVER_AGENT)
                     putJsonArray("cookies") {
                         addJsonObject {
@@ -105,23 +112,25 @@ class SolverApiCallsTest {
         return MockResponse.Builder().body(answer.toString()).build()
     }
 
-    private fun network(): SourceNetwork {
+    private val networks: SourceNetworks by lazy {
         val store = FileIntegrationsStore(dir)
         store.putSolver(
             SolverSettings("s", "Solver", SolverSettings.Type.FLARESOLVERR, solverServer.url("/").toString(), asResponseFallback = true),
         )
         store.putProfile(ProfileSettings(id = "p", name = "P", solverId = "s"))
         store.assign(1, "p")
-        return SourceNetworks(
+        store.assign(2, "p")
+        SourceNetworks(
             ProfileResolver(store, SecretBox.load(dir.resolve("secret.key"), null)),
             dir.resolve("cookies"),
             SolverClient(OkHttpClient()),
-            solverPauses = SolverPauses { time },
-        ).forSource(1)
+            solverPauses = SolverPauses({ time }),
+        )
     }
 
     private fun call(
         path: String,
+        source: SourceNetwork = network,
         configure: Request.Builder.() -> Unit = {},
     ): Answer {
         val request =
@@ -130,7 +139,7 @@ class SolverApiCallsTest {
                 .url(siteServer.url(path))
                 .apply(configure)
                 .build()
-        return network.client
+        return source.client
             .newCall(request)
             .execute()
             .use { Answer(it.code, it.body.string()) }
@@ -143,7 +152,7 @@ class SolverApiCallsTest {
         site = { refused() }
 
         assertEquals(Answer(403, REFUSAL), call("/api/chapters?sig=1"))
-        assertEquals(Answer(403, REFUSAL), call("/api/chapters?sig=1", post))
+        assertEquals(Answer(403, REFUSAL), call("/api/chapters?sig=1", configure = post))
         assertEquals(emptyList(), solved.toList())
     }
 
@@ -152,7 +161,7 @@ class SolverApiCallsTest {
         solverMessage = DETECTED
         site = { if (cleared(it)) ok("${it.method} ${it.url.encodedPath}") else challenge() }
 
-        assertEquals(Answer(200, "POST /api/1"), call("/api/1", post))
+        assertEquals(Answer(200, "POST /api/1"), call("/api/1", configure = post))
         assertEquals(Answer(200, "GET /api/2"), call("/api/2"))
         assertEquals(Answer(200, "GET /page"), call("/page"))
         assertEquals(listOf("/api/1"), solved.toList())
@@ -165,7 +174,7 @@ class SolverApiCallsTest {
         site = { if (cleared(it)) refused() else challenge() }
 
         assertEquals(Answer(403, REFUSAL), call("/api/1"))
-        assertEquals(Answer(403, REFUSAL), call("/api/1", post))
+        assertEquals(Answer(403, REFUSAL), call("/api/1", configure = post))
         assertEquals(listOf("/api/1"), solved.toList())
     }
 
@@ -178,6 +187,11 @@ class SolverApiCallsTest {
             """{"success":false,"data":[]}""",
             """{"error":{"code":7},"items":[]}""",
             """{"status":"error","items":[1]}""",
+            """{"code":404,"message":"gone"}""",
+            """{"code":"404"}""",
+            """{"code":1001,"msg":"bad signature"}""",
+            """{"status":false,"message":"no"}""",
+            """{"detail":"Not found"}""",
         )) {
             page = { viewerPage(error) }
             time += SolverPauses.PAUSE.toNanos()
@@ -194,9 +208,19 @@ class SolverApiCallsTest {
             """{"error":null,"items":[]}""",
             """[1]""",
             """{"code":0}""",
+            """{"code":0,"msg":"success","data":[]}""",
+            """{"code":0,"msg":"success"}""",
+            """{"status":true,"message":"ok","items":[]}""",
+            """{"status":true,"message":"done"}""",
+            """{"status":"ok","message":"done"}""",
+            """{"message":"ok","result":[]}""",
+            """{"message":"ok","result":{}}""",
+            """{"detail":{"id":1}}""",
+            """{"code":0,"detail":{"id":1,"name":"x"}}""",
+            """{"id":1,"code":"404","title":"Room"}""",
         )) {
             page = { viewerPage(data) }
-            assertEquals(Answer(200, data), call("/api/1"))
+            assertEquals(Answer(200, data), call("/api/1"), data)
         }
     }
 
@@ -212,15 +236,27 @@ class SolverApiCallsTest {
     }
 
     @Test
+    fun `a call that accepts anything takes a web page from the solver`() {
+        site = { challenge() }
+        page = { "<p>fragment</p>" }
+
+        val answer = call("/api/1") { header("Accept", "application/json, text/javascript, */*; q=0.01") }
+        assertEquals(200, answer.code)
+        assertContains(answer.body, "fragment")
+    }
+
+    @Test
     fun `where the solver finds no challenge it isn't asked again for a while`() {
         site = { challenge() }
 
         assertFailsWith<ChallengeException> { call("/api/1") }
-        for (configure in listOf<Request.Builder.() -> Unit>({}, post)) {
-            val failure = assertFailsWith<ChallengeException> { call("/api/2", configure) }
-            assertContains(failure.message!!, "isn't asked again")
-        }
-        assertEquals(listOf("/api/1"), solved.toList())
+        val again = assertFailsWith<ChallengeException> { call("/api/2") }
+        assertContains(again.message!!, "isn't asked again")
+        // Calls no copy could answer have their own pause.
+        assertFailsWith<ChallengeException> { call("/api/1", configure = post) }
+        val other = assertFailsWith<ChallengeException> { call("/other", configure = post) }
+        assertContains(other.message!!, "isn't asked again")
+        assertEquals(listOf("/api/1", "/api/1"), solved.toList())
 
         // Calls the site lets through are sent directly all the while.
         site = { ok("direct") }
@@ -228,8 +264,158 @@ class SolverApiCallsTest {
 
         site = { challenge() }
         time += SolverPauses.PAUSE.toNanos()
-        assertFailsWith<ChallengeException> { call("/api/4", post) }
-        assertEquals(listOf("/api/1", "/api/4"), solved.toList())
+        assertFailsWith<ChallengeException> { call("/api/4") }
+        assertEquals(listOf("/api/1", "/api/1", "/api/4"), solved.toList())
+    }
+
+    @Test
+    fun `a call no copy answers doesn't keep pages from the solver's copy`() {
+        val json: Request.Builder.() -> Unit = { header("Accept", "application/json") }
+        val login: Request.Builder.() -> Unit = { header("Authorization", "Bearer t") }
+        site = { challenge() }
+        page = { if (it.startsWith("/api")) viewerPage(REFUSAL) else "<html><body>$it</body></html>" }
+        val apiCalls =
+            listOf<Pair<String, () -> Unit>>(
+                "a POST" to { call("/api/1", configure = post) },
+                "an error object as the copy" to { call("/api/1") },
+                "a logged-in call" to { call("/api/1", configure = login) },
+                "a web page as the copy of a call for JSON" to { call("/search", configure = json) },
+                "another source's POST" to { call("/api/1", networks.forSource(2), post) },
+            )
+
+        apiCalls.forEachIndexed { index, (name, apiCall) ->
+            time += SolverPauses.PAUSE.toNanos()
+            assertFailsWith<ChallengeException>(name) { apiCall() }
+            assertEquals(Answer(200, page("/title-$index/1")), call("/title-$index/1"), name)
+        }
+    }
+
+    @Test
+    fun `API calls are paused also where pages are answered by copies`() {
+        site = { challenge() }
+        page = { if (it.startsWith("/api")) viewerPage(REFUSAL) else "<html><body>$it</body></html>" }
+        assertEquals(200, call("/page/1").code)
+
+        repeat(5) { assertFailsWith<ChallengeException> { call("/api/$it") } }
+
+        assertEquals(200, call("/page/2").code)
+        assertEquals(listOf("/page/1", "/api/0", "/page/2"), solved.toList())
+    }
+
+    @Test
+    fun `a copy with an error status doesn't exempt its pages from the pause`() {
+        site = { challenge() }
+        solverStatus = 404
+        page = { viewerPage("[1]") }
+        assertEquals(404, call("/api/1").code)
+
+        page = { viewerPage(REFUSAL) }
+        assertFailsWith<ChallengeException> { call("/api/2") }
+        assertFailsWith<ChallengeException> { call("/api/3") }
+        assertEquals(listOf("/api/1", "/api/2"), solved.toList())
+    }
+
+    @Test
+    fun `a logged-in call gets no copy`() {
+        site = { challenge() }
+        page = { viewerPage("[1]") }
+
+        val failure = assertFailsWith<ChallengeException> { call("/api/1") { header("Authorization", "Bearer t") } }
+
+        assertContains(failure.message!!, "can't answer this request")
+    }
+
+    @Test
+    fun `a refusal where the solver found no challenge pauses it and drops its cookies`() {
+        site = { if (cleared(it)) refused() else challenge() }
+
+        assertEquals(Answer(403, REFUSAL), call("/api/1"))
+
+        assertEquals(emptyList(), network.jar().all())
+        assertFailsWith<ChallengeException> { call("/api/2") }
+        assertEquals(listOf("/api/1"), solved.toList())
+    }
+
+    @Test
+    fun `a passed challenge ends the pauses of the site`() {
+        site = { if (it.url.encodedPath == "/page" && cleared(it)) ok("in") else challenge() }
+        assertFailsWith<ChallengeException> { call("/api/1") }
+
+        solverMessage = DETECTED
+        assertEquals(Answer(200, "in"), call("/page"))
+        assertFailsWith<ChallengeException> { call("/api/2") }
+
+        assertEquals("/api/2", solved.last())
+    }
+
+    @Test
+    fun `a pause that began while a solve was shared also stops the second solve`() {
+        val solving = CountDownLatch(1)
+        val bothChallenged = CountDownLatch(2)
+        val firstOver = CountDownLatch(1)
+        site = {
+            if (it.url.encodedPath == "/api/2") {
+                if (cleared(it)) firstOver.await(WAIT_SECONDS, TimeUnit.SECONDS) else bothChallenged.countDown()
+            } else if (!cleared(it)) {
+                bothChallenged.countDown()
+            }
+            challenge()
+        }
+        beforeSolution = {
+            solving.countDown()
+            bothChallenged.await(WAIT_SECONDS, TimeUnit.SECONDS)
+            // Time for the second request to join the solve.
+            Thread.sleep(SETTLE_MILLIS)
+        }
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val first = executor.submit { assertFailsWith<ChallengeException> { call("/api/1") } }
+            assertTrue(solving.await(WAIT_SECONDS, TimeUnit.SECONDS))
+            val second = executor.submit { assertFailsWith<ChallengeException> { call("/api/2") } }
+            first.get(WAIT_SECONDS, TimeUnit.SECONDS)
+            firstOver.countDown()
+            second.get(WAIT_SECONDS, TimeUnit.SECONDS)
+        } finally {
+            executor.shutdownNow()
+        }
+        assertEquals(listOf("/api/1"), solved.toList())
+    }
+
+    @Test
+    fun `a solve that ends after its request gave up leaves nothing when it found no challenge`() {
+        val solving = CountDownLatch(1)
+        val givenUp = CountDownLatch(1)
+        site = { challenge() }
+        beforeSolution = {
+            solving.countDown()
+            givenUp.await(WAIT_SECONDS, TimeUnit.SECONDS)
+        }
+        val abandoned = network.client.newCall(Request.Builder().url(siteServer.url("/api/1")).build())
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val first = executor.submit { assertFailsWith<IOException> { abandoned.execute() } }
+            assertTrue(solving.await(WAIT_SECONDS, TimeUnit.SECONDS))
+            abandoned.cancel()
+            first.get(WAIT_SECONDS, TimeUnit.SECONDS)
+            givenUp.countDown()
+        } finally {
+            executor.shutdownNow()
+        }
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS)
+        while (networks.solvers.unfinished() > 0 && System.nanoTime() - deadline < 0) Thread.sleep(POLL_MILLIS)
+        assertEquals(0, networks.solvers.unfinished())
+        assertEquals(emptyList(), network.jar().all())
+    }
+
+    @Test
+    fun `the pauses kept are limited, and the oldest go first`() {
+        val pauses = SolverPauses({ time }, limit = 2)
+        val site = SolverPauses.Site("s", "http://solver.test", null, "catalog.test")
+        val parts = listOf("a", "b", "c").map { SolverPauses.Part(site, it) }
+
+        parts.forEach(pauses::foundNothing)
+
+        assertEquals(listOf(false, true, true), parts.map { pauses.isPaused(it, copyWanted = true) })
     }
 
     @Test
@@ -238,7 +424,7 @@ class SolverApiCallsTest {
         page = { "<html><body>$it</body></html>" }
 
         assertEquals(Answer(200, page("/page/1")), call("/page/1"))
-        repeat(3) { assertFailsWith<ChallengeException> { call("/api/1", post) } }
+        repeat(3) { assertFailsWith<ChallengeException> { call("/api/1", configure = post) } }
         assertEquals(Answer(200, page("/page/2")), call("/page/2"))
         assertEquals(listOf("/page/1", "/api/1", "/page/2"), solved.toList())
     }
@@ -300,6 +486,10 @@ class SolverApiCallsTest {
     }
 
     private companion object {
+        const val WAIT_SECONDS = 30L
+        const val SETTLE_MILLIS = 500L
+        const val POLL_MILLIS = 10L
+
         fun cleared(request: RecordedRequest) =
             "clearance=yes" in request.headers["Cookie"].orEmpty() && request.headers["User-Agent"] == SOLVER_AGENT
 
