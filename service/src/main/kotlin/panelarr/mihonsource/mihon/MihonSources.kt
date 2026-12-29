@@ -103,7 +103,7 @@ class MihonSources(
             if (e is VirtualMachineError && e !is OutOfMemoryError && e !is StackOverflowError) throw e
             // The caller was cancelled (not a call timeout): that isn't the source's failure.
             currentCoroutineContext().ensureActive()
-            val status = webViewFailure(source.id, started, e) ?: SourceErrors.toStatus(e, source.id, answer.kind)
+            val status = webViewFailure(source.id, started, e) ?: SourceErrors.toStatus(e, source.id, answer.kind, answer.status)
             metrics?.sourceCall(source.id, operation, SourceErrors.outcome(status), Duration.ofNanos(System.nanoTime() - started))
             throw status
         }

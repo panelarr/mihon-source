@@ -54,6 +54,15 @@ class FakeSite : AutoCloseable {
                 )
             }
 
+            path == "/api/refused" -> {
+                MockResponse
+                    .Builder()
+                    .code(403)
+                    .addHeader("Content-Type", "application/json")
+                    .body("""{"error":"refused"}""")
+                    .build()
+            }
+
             path.matches(Regex("/api/series/[^/]+")) -> {
                 val id = path.substringAfterLast('/')
                 if (id == "missing") {

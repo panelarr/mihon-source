@@ -26,7 +26,12 @@ listOf("compileClasspath", "testCompileClasspath", "testRuntimeClasspath").forEa
     }
 }
 
+// Classes and members the service lacks, to test what an extension using them gets. Ahead of
+// the host API on the compile classpath, and in no jar.
+val absent = sourceSets.create("absent") { java.setSrcDirs(listOf(rootDir.resolve("test-extensions/absent/java"))) }
+
 dependencies {
+    "compileOnly"(absent.output)
     "compileOnly"(project(":extension-api"))
 }
 

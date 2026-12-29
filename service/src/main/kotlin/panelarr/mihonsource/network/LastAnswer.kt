@@ -41,6 +41,14 @@ class LastAnswer {
     var kind: Kind? = null
         private set
 
+    /**
+     * The status of the last answer that arrived from a site, also one the extension's code never
+     * got back because an interceptor of its own failed on it.
+     */
+    @Volatile
+    var status: Int? = null
+        private set
+
     /** Makes requests created in a coroutine with this element report to this. */
     fun element(): ThreadContextElement<LastAnswer?> = current.asContextElement(this)
 
@@ -51,8 +59,10 @@ class LastAnswer {
         /** For the clients of sources. */
         val listeners =
             EventListener.Factory { call ->
-                current.get()?.let { requests[call] = it }
-                EventListener.NONE
+                current.get()?.let {
+                    requests[call] = it
+                    Arrivals(it)
+                } ?: EventListener.NONE
             }
 
         /** Notes that [call] is answered with [response]. */
@@ -62,7 +72,21 @@ class LastAnswer {
             way: Way,
         ) {
             val type = response.header("Content-Type")?.toMediaTypeOrNull()?.let { "${it.type}/${it.subtype}" }
-            requests[call]?.kind = Kind(response.code, type, way)
+            requests[call]?.let {
+                it.kind = Kind(response.code, type, way)
+                it.status = response.code
+            }
+        }
+    }
+
+    private class Arrivals(
+        private val answer: LastAnswer,
+    ) : EventListener() {
+        override fun responseHeadersEnd(
+            call: Call,
+            response: Response,
+        ) {
+            answer.status = response.code
         }
     }
 }

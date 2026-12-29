@@ -2,8 +2,10 @@
 
 package panelarr.testext.lib16
 
+import android.absent.Gadget
 import android.app.Application
 import android.content.SharedPreferences
+import android.os.SystemClock
 import android.text.InputType
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
@@ -11,6 +13,7 @@ import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.ResolvableSource
@@ -72,6 +75,7 @@ class TestSource(
         query: String,
         filters: FilterList,
     ): MangasPage {
+        if (query.startsWith(ANDROID_QUERY)) refused(query.removePrefix(ANDROID_QUERY))
         val url =
             "$baseUrl/api/search"
                 .toHttpUrl()
@@ -110,6 +114,45 @@ class TestSource(
         }
         if (preferences.getBoolean(PREF_ADULT, false)) url.addQueryParameter("pref_adult", "1")
         return list(url.build().toString())
+    }
+
+    /**
+     * A shared helper as extensions have them: it asks the site, and on a refusal reaches for
+     * Android to say why, in the phone's language.
+     */
+    private suspend fun refused(uses: String): Nothing {
+        val request = GET("$baseUrl/api/refused", headers)
+        if (uses == "interceptor") {
+            // An Error in an interceptor of an asynchronous call reaches the caller wrapped.
+            client
+                .newBuilder()
+                .addInterceptor { chain ->
+                    chain.proceed(chain.request()).also { SystemClock.missingMethod() }
+                }.build()
+                .newCall(request)
+                .await()
+        }
+        client.newCall(request).await().close()
+        val said =
+            when (uses) {
+                "class" -> {
+                    Gadget().describe()
+                }
+
+                "method" -> {
+                    SystemClock.missingMethod().toString()
+                }
+
+                "field" -> {
+                    SystemClock.missingField.toString()
+                }
+
+                else -> {
+                    val configuration = Injekt.get<Application>().resources.configuration
+                    "${configuration.locales[0]?.language} ${configuration.screenWidthDp}"
+                }
+            }
+        throw Exception("the site refused: $said")
     }
 
     override fun getFilterList(): FilterList =
@@ -363,6 +406,7 @@ class TestSource(
     )
 
     companion object {
+        const val ANDROID_QUERY = "android:"
         const val PREF_BASE_URL = "base_url"
         const val PREF_ADULT = "show_adult"
         const val PREF_QUALITY = "quality"

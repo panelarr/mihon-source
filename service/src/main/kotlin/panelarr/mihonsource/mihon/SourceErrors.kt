@@ -53,9 +53,12 @@ object SourceErrors {
         sourceId: Long,
         /** What the source's code was answered last during the call, if known. */
         answer: LastAnswer.Kind? = null,
+        /** The status of the last answer that arrived from a site during the call, if known. */
+        arrived: Int? = answer?.status,
     ): StatusException {
         if (error is StatusException) return error
         if (error is CancellationException && error !is TimeoutCancellationException) throw error
+        MissingInService.find(error)?.let { return missing(it, error, sourceId, arrived) }
         val cause = rootCause(error)
         return when {
             error is TimeoutCancellationException || cause is SocketTimeoutException || cause is TimeoutException ||
@@ -95,6 +98,26 @@ object SourceErrors {
                 status(Code.INTERNAL, null, "the source failed: ${cause.javaClass.simpleName}: ${cause.message}")
             }
         }
+    }
+
+    /**
+     * The extension needs something this service doesn't have, which asking again won't change.
+     * Extensions often get there while handling an error answer, so that one is named too.
+     */
+    private fun missing(
+        what: String,
+        error: Throwable,
+        sourceId: Long,
+        arrived: Int?,
+    ): StatusException {
+        val site =
+            arrived
+                ?.takeIf { it >= FIRST_ERROR }
+                ?.let { "; the site's last answer was HTTP $it" }
+                .orEmpty()
+        log.warn("Source {} needs something the service doesn't have: {}{}", sourceId, what, site)
+        log.debug("Source {} failed", sourceId, error)
+        return unsupported("this extension needs something the service doesn't have: $what$site")
     }
 
     /** An error or a stand-in the extension took for the answer is told as what it was. */
@@ -222,13 +245,14 @@ object SourceErrors {
     fun isTitleBusy(status: StatusException): Boolean = status.status.code == Status.Code.ABORTED
 
     /**
-     * Whether [error] already says what's wrong with the request: a status of our own, or a
-     * rejected argument. Only a plain IllegalArgumentException counts, as its subclasses are
+     * Whether [error] already says what's wrong with the request: a status of our own, something
+     * the service doesn't have, or a rejected argument. Only a plain IllegalArgumentException counts, as its subclasses are
      * mostly parse failures, of a page or of what a WebView didn't give. Nor does an
      * [UnreadableAnswer] answer, for the same reason.
      */
     fun alreadyDefinite(error: Throwable): Boolean =
         error is StatusException ||
+            MissingInService.find(error) != null ||
             (rootCause(error).javaClass == IllegalArgumentException::class.java && UnreadableAnswer.cause(error) == null)
 
     fun notFound(message: String): StatusException = status(Code.NOT_FOUND, "NOT_FOUND", message)
