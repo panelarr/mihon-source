@@ -192,6 +192,9 @@ class SolverApiCallsTest {
             """{"code":1001,"msg":"bad signature"}""",
             """{"status":false,"message":"no"}""",
             """{"detail":"Not found"}""",
+            """{"code":403,"message":"no","data":{}}""",
+            """{"code":"401","msg":"no","data":[]}""",
+            """{"code":500,"message":"oops","data":null,"result":{}}""",
         )) {
             page = { viewerPage(error) }
             time += SolverPauses.PAUSE.toNanos()
@@ -218,6 +221,12 @@ class SolverApiCallsTest {
             """{"detail":{"id":1}}""",
             """{"code":0,"detail":{"id":1,"name":"x"}}""",
             """{"id":1,"code":"404","title":"Room"}""",
+            """{"code":404,"data":{}}""",
+            """{"code":404,"message":"Room","data":{"id":1}}""",
+            """{"code":404,"message":"Room","data":[1]}""",
+            """{"code":404,"message":"Room","data":0}""",
+            """{"code":200,"message":"","data":{}}""",
+            """{"id":404,"message":"Room","data":{}}""",
         )) {
             page = { viewerPage(data) }
             assertEquals(Answer(200, data), call("/api/1"), data)
