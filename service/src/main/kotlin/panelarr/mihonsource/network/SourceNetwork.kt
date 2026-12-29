@@ -272,10 +272,10 @@ class SourceNetwork(
         val copyable = SolverCopy.couldAnswer(request)
         val site = SolverPauses.Site(solver.id, solver.url, profile.proxy, host)
         val part = SolverPauses.Part(site, SolverPauses.pathPart(request.url).takeIf { copyable })
-        val round = Round(call, solver, profile.proxy, part)
+        val url = request.url.toString()
+        val round = Round(call, solver, profile.proxy, part, url)
         val copyWanted = solver.asResponseFallback && copyable
         refusePaused(round, copyWanted)
-        val url = request.url.toString()
         val solution = solved(round) { networks.solvers.solve(solver, url, host, profile.proxy, it) }
 
         clearances.begin(solution, request.url, jar())
@@ -291,7 +291,7 @@ class SourceNetwork(
             passed = !Challenges.isChallenge(retried) && (solution.challengeFound || !Challenges.isCandidate(retried))
             if (passed) networks.solverPauses.passed(round.part.site)
             if (!Challenges.isChallenge(retried)) {
-                if (!passed && SolverCopy.isError(retried)) networks.solverPauses.foundNothing(round.part)
+                if (!passed) pause(round, errorObject = SolverCopy.isError(retried))
                 LastAnswer.note(call, retried, LastAnswer.Way.AFTER_SOLVING)
                 return retried
             }
@@ -308,13 +308,26 @@ class SourceNetwork(
         val solver: SolverSettings,
         val proxy: EffectiveProfile.Proxy?,
         val part: SolverPauses.Part,
+        val url: String,
     )
+
+    /** After a round that found no challenge and got the request no answer. */
+    private fun pause(
+        round: Round,
+        errorObject: Boolean,
+    ) {
+        if (errorObject) {
+            networks.solverPauses.foundNothing(round.part)
+        } else {
+            networks.solverPauses.refused(round.part, round.url)
+        }
+    }
 
     private fun refusePaused(
         round: Round,
         copyWanted: Boolean,
     ) {
-        if (!networks.solverPauses.isPaused(round.part, copyWanted)) return
+        if (!networks.solverPauses.isPaused(round.part, round.url, copyWanted)) return
         throw ChallengeException(
             "${round.part.site.host} answered with an anti-bot challenge; the solver found none there a short while ago, " +
                 "so it isn't asked again for some minutes",
@@ -343,12 +356,12 @@ class SourceNetwork(
         val problem = if (copyWanted) SolverCopy.problem(retry, own) else "the solver's own copy can't answer this request"
         if (problem == null) {
             val response = SolverCopy.response(retry, own)
-            if (response.isSuccessful) networks.solverPauses.copyUsed(round.part)
+            if (response.isSuccessful) networks.solverPauses.copyUsed(round.part, round.url)
             LastAnswer.note(round.call, response, LastAnswer.Way.SOLVER_COPY)
             return response
         }
-        // A copy that could have been the answer says little unless the site answered it with an error.
-        if (!own.challengeFound && (!copyWanted || SolverCopy.isError(own))) networks.solverPauses.foundNothing(round.part)
+        // Where no copy would be used, the round that left the request challenged says enough.
+        if (!own.challengeFound) pause(round, errorObject = !copyWanted || SolverCopy.isError(own))
         val found = if (own.challengeFound) "" else " (it found no challenge)"
         throw ChallengeException("${round.part.site.host} still answers with an anti-bot challenge after asking the solver$found; $problem")
     }
