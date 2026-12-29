@@ -176,6 +176,46 @@ class ClearanceTrialsTest {
     }
 
     @Test
+    fun `a clearance replaced since the site renewed the cookie doesn't come back when it passed`() {
+        val first = trials.round("first", "a.${url.host}")
+        jar.saveFromResponse(url, listOf(session("renewed")))
+        val second = trials.round("second", "b.${url.host}")
+        trials.end(second.host, passed = false)
+        trials.end(first.host, passed = true)
+        assertEquals("renewed", session())
+    }
+
+    @Test
+    fun `a request from before a clear that ends last leaves the clearance that passed`() {
+        jar
+        CookieClears.during {
+            val before = trials.round("before", "a.${url.host}")
+            jar.erase()
+            CookieClears.during {
+                val passing = trials.round("passed", "b.${url.host}")
+                val failing = trials.round("failed", "c.${url.host}")
+                trials.end(passing.host, passed = true)
+                trials.end(failing.host, passed = false)
+            }
+            trials.end(before.host, passed = false)
+        }
+        assertEquals("passed", session())
+    }
+
+    @Test
+    fun `a clearance shared by requests from before and after a clear stays when it passed`() {
+        jar
+        CookieClears.during {
+            jar.erase()
+            CookieClears.during { trials.round("shared") }
+            trials.round("shared")
+            trials.end(url.host, passed = true)
+            trials.end(url.host, passed = false)
+        }
+        assertEquals("shared", session())
+    }
+
+    @Test
     fun `rounds that are over leave nothing behind for later ones`() {
         trials.round("first")
         trials.end(url.host, passed = false)
