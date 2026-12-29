@@ -19,6 +19,7 @@ import panelarr.mihonsource.compat.SourceCaller
 import panelarr.mihonsource.extension.ExtensionManager
 import panelarr.mihonsource.extension.ExtensionRecord
 import panelarr.mihonsource.metrics.Metrics
+import panelarr.mihonsource.network.LastAnswer
 import panelarr.source.v1.ContentRating
 import panelarr.source.v1.SourceCapability
 import panelarr.source.v1.SourceHealthStatus
@@ -87,10 +88,13 @@ class MihonSources(
         block: suspend (MihonSource) -> T,
     ): T {
         val started = System.nanoTime()
+        val answer = LastAnswer()
         try {
             // Marked as this source's work, so the WebViews and CookieManager it uses are the source's own.
             val result =
-                withContext(Dispatchers.IO + SourceCaller.element(source.id)) { withTimeout(callTimeout.toMillis()) { block(source) } }
+                withContext(Dispatchers.IO + SourceCaller.element(source.id) + answer.element()) {
+                    withTimeout(callTimeout.toMillis()) { block(source) }
+                }
             metrics?.sourceCall(source.id, operation, OK, Duration.ofNanos(System.nanoTime() - started))
             return result
         } catch (
@@ -99,7 +103,7 @@ class MihonSources(
             if (e is VirtualMachineError && e !is OutOfMemoryError && e !is StackOverflowError) throw e
             // The caller was cancelled (not a call timeout): that isn't the source's failure.
             currentCoroutineContext().ensureActive()
-            val status = webViewFailure(source.id, started, e) ?: SourceErrors.toStatus(e, source.id)
+            val status = webViewFailure(source.id, started, e) ?: SourceErrors.toStatus(e, source.id, answer.kind)
             metrics?.sourceCall(source.id, operation, SourceErrors.outcome(status), Duration.ofNanos(System.nanoTime() - started))
             throw status
         }
