@@ -31,7 +31,7 @@ A source's settings come from its preference screen and are stored like on Andro
 
 Extensions are written for Android, and some Android behaviour differs from the JVM's. Where it matters, the host follows Android:
 
-- **Configuration:** `Resources.getConfiguration()` describes a phone held upright in day mode, with the screen size of the display metrics, in the language of the service's Java process (`LocaleList.getDefault()`). Each call returns its own copy, so changing it affects nothing else. Android resources don't exist here: strings, arrays, colors and dimensions come back empty or zero.
+- **Configuration:** `Resources.getConfiguration()` describes a phone held upright in day mode, with the screen size of the display metrics, in the language of the service's Java process (`LocaleList.getDefault()`). Each call returns its own copy, so changing it affects nothing else. Android resources don't exist here: strings, arrays, colors and dimensions come back empty or zero. `Drawable` and `ColorDrawable` are there so that code referring to them loads; nothing is drawn.
 - **Missing APIs:** a class or method the stand-ins lack fails the call with [`UNSUPPORTED` and its name](api.md#what-the-service-doesnt-have). Please report it.
 - **Dates:** Android's `SimpleDateFormat` is ICU's, which accepts more pattern letters, reads `ZZZZZ` as an ISO offset (`+02:00`) and `SSSSSS` as a fraction of a second. When an extension is loaded, its `new SimpleDateFormat(…)` calls are rewritten to create an ICU-backed subclass, so dates parse as they do on a phone. Nothing else in the extension changes.
 

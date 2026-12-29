@@ -147,12 +147,33 @@ class TestSource(
                     SystemClock.missingField.toString()
                 }
 
+                "dialog" -> {
+                    Backdrop.describe()
+                }
+
+                // A class whose initialiser fails, and one that only refers to it.
+                "object" -> {
+                    NeedsMissing.said
+                }
+
+                "holder" -> {
+                    NeedsNeedsMissing.said
+                }
+
                 else -> {
                     val configuration = Injekt.get<Application>().resources.configuration
                     "${configuration.locales[0]?.language} ${configuration.screenWidthDp}"
                 }
             }
         throw Exception("the site refused: $said")
+    }
+
+    private object NeedsMissing {
+        val said = SystemClock.missingMethod().toString()
+    }
+
+    private object NeedsNeedsMissing {
+        val said = NeedsMissing.said
     }
 
     override fun getFilterList(): FilterList =

@@ -16,6 +16,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import okhttp3.internal.http2.ConnectionShutdownException
 import okhttp3.internal.http2.StreamResetException
 import org.slf4j.LoggerFactory
+import org.slf4j.event.Level
 import panelarr.mihonsource.network.ChallengeException
 import panelarr.mihonsource.network.LastAnswer
 import java.io.EOFException
@@ -46,6 +47,8 @@ object SourceErrors {
     const val DETAIL = "detail"
     private val log = LoggerFactory.getLogger(SourceErrors::class.java)
     private const val DEFAULT_RETRY_SECONDS = 30L
+    private const val REPORTED = 500
+    private val reported = RecentMap<Pair<String, String>, Unit>(REPORTED)
 
     @Suppress("CyclomaticComplexMethod")
     fun toStatus(
@@ -55,10 +58,12 @@ object SourceErrors {
         answer: LastAnswer.Kind? = null,
         /** The status of the last answer that arrived from a site during the call, if known. */
         arrived: Int? = answer?.status,
+        /** The extension the source is from, and which version of it. */
+        extension: String = "",
     ): StatusException {
         if (error is StatusException) return error
         if (error is CancellationException && error !is TimeoutCancellationException) throw error
-        MissingInService.find(error)?.let { return missing(it, error, sourceId, arrived) }
+        MissingInService.find(error, extension)?.let { return missing(it, error, sourceId, arrived, extension) }
         val cause = rootCause(error)
         return when {
             error is TimeoutCancellationException || cause is SocketTimeoutException || cause is TimeoutException ||
@@ -109,13 +114,17 @@ object SourceErrors {
         error: Throwable,
         sourceId: Long,
         arrived: Int?,
+        extension: String,
     ): StatusException {
         val site =
             arrived
                 ?.takeIf { it >= FIRST_ERROR }
                 ?.let { "; the site's last answer was HTTP $it" }
                 .orEmpty()
-        log.warn("Source {} needs something the service doesn't have: {}{}", sourceId, what, site)
+        // Every call of a broken extension ends here, so the warning comes once for each missing thing.
+        val first = reported.add((extension.ifEmpty { sourceId.toString() }) to what, Unit)
+        val level = if (first) Level.WARN else Level.DEBUG
+        log.atLevel(level).log("Source {} needs something the service doesn't have: {}{}", sourceId, what, site)
         log.debug("Source {} failed", sourceId, error)
         return unsupported("this extension needs something the service doesn't have: $what$site")
     }
@@ -250,9 +259,12 @@ object SourceErrors {
      * mostly parse failures, of a page or of what a WebView didn't give. Nor does an
      * [UnreadableAnswer] answer, for the same reason.
      */
-    fun alreadyDefinite(error: Throwable): Boolean =
+    fun alreadyDefinite(
+        error: Throwable,
+        extension: String = "",
+    ): Boolean =
         error is StatusException ||
-            MissingInService.find(error) != null ||
+            MissingInService.find(error, extension) != null ||
             (rootCause(error).javaClass == IllegalArgumentException::class.java && UnreadableAnswer.cause(error) == null)
 
     fun notFound(message: String): StatusException = status(Code.NOT_FOUND, "NOT_FOUND", message)

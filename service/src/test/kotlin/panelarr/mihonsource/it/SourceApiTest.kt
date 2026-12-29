@@ -41,7 +41,6 @@ import panelarr.source.v1.searchRequest
 import panelarr.source.v1.setSettingsRequest
 import panelarr.source.v1.sortSelection
 import java.nio.file.Path
-import java.util.Locale
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -625,59 +624,6 @@ class SourceApiTest {
 
         val unknown = assertFailsWith<StatusException> { runBlocking { api.popular(popularRequest { sourceId = "42" }) } }
         assertEquals(Status.Code.NOT_FOUND, unknown.status.code)
-    }
-
-    private fun searchFailure(
-        source: String,
-        search: String,
-    ): StatusException =
-        assertFailsWith {
-            runBlocking {
-                api.search(
-                    searchRequest {
-                        sourceId = source
-                        query = search
-                        page = 1
-                    },
-                )
-            }
-        }
-
-    @Test
-    fun `a refusal handled with Android's configuration ends in the extension's own words`() {
-        val refused = searchFailure(en, "android:configuration")
-        val language = Locale.getDefault().language
-        assertEquals("the source failed: Exception: the site refused: $language 411", refused.status.description)
-    }
-
-    @Test
-    fun `what the service lacks is UNSUPPORTED, named with the site's error answer`() {
-        val lacks = "this extension needs something the service doesn't have: "
-        val refused = "; the site's last answer was HTTP 403"
-        val expected =
-            mapOf(
-                "android:class" to "android.absent.Gadget",
-                "android:method" to "android.os.SystemClock.missingMethod()",
-                "android:field" to "android.os.SystemClock.missingField",
-                // Thrown in an interceptor, which OkHttp reports as an IOException around the Error.
-                "android:interceptor" to "android.os.SystemClock.missingMethod()",
-            )
-        for ((query, what) in expected) {
-            val failure = searchFailure(en, query)
-            assertEquals(Status.Code.UNIMPLEMENTED, failure.status.code, query)
-            assertEquals("UNSUPPORTED", reason(failure), query)
-            assertEquals(lacks + what + refused, failure.status.description, query)
-        }
-    }
-
-    @Test
-    fun `what the service lacks is UNSUPPORTED from inside an Rx operator too`() {
-        val failure = searchFailure(lib14, "android:missing")
-        assertEquals("UNSUPPORTED", reason(failure))
-        assertEquals(
-            "this extension needs something the service doesn't have: android.os.SystemClock.missingMethod()",
-            failure.status.description,
-        )
     }
 
     private fun reason(e: StatusException): String? =
