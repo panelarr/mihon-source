@@ -11,12 +11,9 @@ import okhttp3.CookieJar
 import okhttp3.Credentials
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
-import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.AsyncTimeout
 import panelarr.mihonsource.compat.SourceCaller
 import java.io.IOException
@@ -47,7 +44,7 @@ class SourceNetwork(
 ) : NetworkHelper.Backend {
     private val log = org.slf4j.LoggerFactory.getLogger(SourceNetwork::class.java)
     private val pool = ConnectionPool()
-    private val solverAgents = ConcurrentHashMap<String, String>()
+    private val clearances = ClearanceTrials()
     private var cachedVersion = -1L
 
     @Volatile
@@ -89,7 +86,7 @@ class SourceNetwork(
      * answered for (clearance cookies only work with it), unless the profile pins one.
      */
     fun userAgentFor(host: String): String {
-        val solverAgent = solverAgents[host]
+        val solverAgent = clearances.agentFor(host)
         return if (solverAgent != null && profile().userAgentMode != UserAgentMode.FIXED) solverAgent else userAgent()
     }
 
@@ -121,6 +118,7 @@ class SourceNetwork(
             .socketFactory(Socks5.SocketFactory { profile().proxy })
             .dns(Socks5.ProxyDns { profile().proxy })
             .cookieJar(cookieJar)
+            .eventListenerFactory(LastAnswer.listeners)
             .addInterceptor(SourceCallerInterceptor())
             .addInterceptor(UncaughtExceptionInterceptor())
             .addInterceptor(TimeoutInterceptor())
@@ -260,90 +258,111 @@ class SourceNetwork(
 
     private fun solver(chain: Interceptor.Chain): Response {
         val request = chain.request()
+        val call = chain.call()
         val response = chain.proceed(request)
         val host = request.url.host
         val profile = profile()
-        val solver = solverFor(response, host, profile) ?: return response
+        val solver = solverFor(response, host, profile)
+        if (solver == null) {
+            LastAnswer.note(call, response, LastAnswer.Way.DIRECT)
+            return response
+        }
         response.close()
 
+        val round = Round(call, solver, profile.proxy, SolverPauses.Site(solver.id, solver.url, profile.proxy, host))
+        val copyWanted = solver.asResponseFallback && SolverCopy.couldAnswer(request)
+        refusePaused(round, copyWanted)
         val url = request.url.toString()
-        val call = chain.call()
-        val solution = cleared(call, host) { networks.solvers.solve(solver, url, host, profile.proxy, it) }
+        val solution = solved(round) { networks.solvers.solve(solver, url, host, profile.proxy, it) }
 
-        val retry =
-            request
-                .newBuilder()
-                .apply { solution.userAgent?.let { header(USER_AGENT, it) } }
-                .build()
-        val retried = chain.proceed(retry)
+        clearances.begin(solution, request.url, jar())
+        // Whether the clearance is worth keeping. Without an answer that can't be told.
+        var passed = solution.challengeFound
         try {
-            return answer(call, retried, retry, solver, solution, profile)
-        } catch (
-            @Suppress("TooGenericExceptionCaught") e: Throwable,
-        ) {
-            // An open response keeps its connection, and OkHttp then reports a call that ran out
-            // of time as cancelled.
+            val retry =
+                request
+                    .newBuilder()
+                    .apply { solution.userAgent?.let { header(USER_AGENT, it) } }
+                    .build()
+            val retried = chain.proceed(retry)
+            passed = !Challenges.isChallenge(retried) && (solution.challengeFound || !Challenges.isCandidate(retried))
+            if (passed) networks.solverPauses.passed(round.site)
+            if (!Challenges.isChallenge(retried)) {
+                if (!passed) networks.solverPauses.foundNothing(round.site)
+                LastAnswer.note(call, retried, LastAnswer.Way.AFTER_SOLVING)
+                return retried
+            }
             retried.close()
-            throw e
+            return copy(round, retry, solution, copyWanted)
+        } finally {
+            clearances.end(host, passed)
         }
     }
 
+    /** One request's way through the solver. */
+    private class Round(
+        val call: Call,
+        val solver: SolverSettings,
+        val proxy: EffectiveProfile.Proxy?,
+        val site: SolverPauses.Site,
+    )
+
+    private fun refusePaused(
+        round: Round,
+        copyWanted: Boolean,
+    ) {
+        if (!networks.solverPauses.isPaused(round.site, copyWanted)) return
+        throw ChallengeException(
+            "${round.site.host} answered with an anti-bot challenge; the solver found none there a short while ago, " +
+                "so it isn't asked again for some minutes",
+        )
+    }
+
     /**
-     * What a request gets after its challenge was solved: [retried], or the solver's own copy of
-     * the page. Closes [retried] when it returns something else; the caller closes it on failure.
+     * The solver's own copy as the answer to [retry], which the site still challenges with
+     * [solution]'s clearance. Fails, saying why, when a copy can't answer it.
      */
-    private fun answer(
-        call: Call,
-        retried: Response,
+    private fun copy(
+        round: Round,
         retry: Request,
-        solver: SolverSettings,
         solution: Solution,
-        profile: EffectiveProfile,
+        copyWanted: Boolean,
     ): Response {
         val url = retry.url.toString()
-        val host = retry.url.host
-        // The solver only ever GETs, so its page must not pass for the answer to another method.
-        val wantsPage = solver.asResponseFallback && retry.method == "GET" && Challenges.isChallenge(retried)
-        if (!wantsPage) return retried
         // A shared solve may have fetched another URL's page; this one then needs its own.
         val own =
-            if (solution.requestedUrl == url) {
+            if (!copyWanted || solution.requestedUrl == url) {
                 solution
             } else {
-                cleared(call, host) { networks.solvers.solvePage(solver, url, host, profile.proxy, it) }
+                refusePaused(round, copyWanted = true)
+                solved(round) { networks.solvers.solvePage(round.solver, url, round.site.host, round.proxy, it) }
             }
-        val html = own.html ?: return retried
-        retried.close()
-        return fallbackResponse(retry, own, html)
+        val problem = if (copyWanted) SolverCopy.problem(retry, own) else "the solver's own copy can't answer this request"
+        if (problem == null) {
+            val response = SolverCopy.response(retry, own)
+            if (response.isSuccessful) networks.solverPauses.copyUsed(round.site)
+            LastAnswer.note(round.call, response, LastAnswer.Way.SOLVER_COPY)
+            return response
+        }
+        if (!own.challengeFound) networks.solverPauses.foundNothing(round.site)
+        val found = if (own.challengeFound) "" else " (it found no challenge)"
+        throw ChallengeException("${round.site.host} still answers with an anti-bot challenge after asking the solver$found; $problem")
     }
 
-    /** Runs [solve] for [call] and keeps the clearance it got. */
-    private fun cleared(
-        call: Call,
-        host: String,
+    /** Runs [solve] for [round]. The clearance of one that ends after the request gave up is kept. */
+    private fun solved(
+        round: Round,
         solve: (SolveWaiter) -> Solution,
     ): Solution {
-        val url = call.request().url
+        val url = round.call.request().url
         // Taken now for a late solve: by then the source and its jar may have been deleted.
         val jarNow = jar()
-        val waiter = SolveWaiter(call::isCanceled) { keepClearance(it, url, jarNow) }
-        val solution =
-            try {
-                solve(waiter)
-            } catch (e: SolverException) {
-                throw ChallengeException("challenge on $host not solved: ${e.message}", e)
-            }
-        keepClearance(solution, url, jar())
-        return solution
-    }
-
-    private fun keepClearance(
-        solution: Solution,
-        url: HttpUrl,
-        jar: FileCookieJar,
-    ) {
-        solution.userAgent?.let { solverAgents[url.host] = it }
-        jar.saveFromResponse(url, Challenges.toCookies(solution, url))
+        val waiter = SolveWaiter(round.call::isCanceled) { if (it.challengeFound) clearances.keep(it, url, jarNow) }
+        try {
+            return solve(waiter)
+        } catch (e: SolverException) {
+            throw ChallengeException("challenge on ${round.site.host} not solved: ${e.message}", e)
+        }
     }
 
     /**
@@ -359,10 +378,12 @@ class SourceNetwork(
         if (!Challenges.isChallenge(response)) {
             // Logged so a blocked source can be diagnosed: was it a challenge we didn't recognize?
             log.info(
-                "HTTP {} from {} (Server: {}) doesn't look like a challenge; not solving",
+                "HTTP {} from {} (Server: {}, Content-Type: {}, solver's user agent in use: {}) doesn't look like a challenge; not solving",
                 response.code,
                 host,
                 response.header("Server") ?: "none",
+                response.header("Content-Type") ?: "none",
+                clearances.agentFor(host) != null,
             )
             return null
         }
@@ -379,32 +400,6 @@ class SourceNetwork(
                     "(or make it the default profile)",
             )
         }
-    }
-
-    private fun fallbackResponse(
-        retry: Request,
-        solution: Solution,
-        html: String,
-    ): Response {
-        val text = BrowserViewer.rawText(html)
-        // Without its viewer page, an error body would look like a good answer, so it keeps the
-        // solver's status. Solvers often say 200 whatever the site answered.
-        val code = solution.status.takeIf { it in SUCCESS || (text != null && it in ERRORS) } ?: HTTP_OK
-        val type =
-            when {
-                text == null -> HTML
-                text.trimStart().let { it.startsWith('{') || it.startsWith('[') } -> JSON
-                else -> TEXT
-            }
-        return Response
-            .Builder()
-            .request(retry)
-            .protocol(Protocol.HTTP_1_1)
-            .code(code)
-            .message("From solver")
-            .header("Content-Type", type.toString())
-            .body((text ?: html).toResponseBody(type))
-            .build()
     }
 
     private inner class ProfileProxySelector : ProxySelector() {
@@ -440,12 +435,6 @@ class SourceNetwork(
     private companion object {
         const val USER_AGENT = "User-Agent"
         const val PROXY_AUTHORIZATION = "Proxy-Authorization"
-        const val HTTP_OK = 200
-        val SUCCESS = 200..299
-        val ERRORS = 300..599
-        val HTML = "text/html; charset=utf-8".toMediaType()
-        val JSON = "application/json; charset=utf-8".toMediaType()
-        val TEXT = "text/plain; charset=utf-8".toMediaType()
     }
 }
 
@@ -464,6 +453,7 @@ class SourceNetworks(
     private val cookieDir: java.nio.file.Path,
     val solvers: SolverClient,
     val base: OkHttpClient = defaultBase(),
+    internal val solverPauses: SolverPauses = SolverPauses(),
 ) {
     /** Bumped on every configuration change, so networks re-resolve their profile. */
     val version = AtomicLong()

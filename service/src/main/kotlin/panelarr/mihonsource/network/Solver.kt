@@ -31,6 +31,8 @@ data class Solution(
     val cookies: List<SolvedCookie>,
     val html: String?,
     val solvedAtMillis: Long,
+    /** False when the solver says the site showed its browser no challenge; true also when it doesn't say. */
+    val challengeFound: Boolean = true,
 )
 
 @Serializable
@@ -264,6 +266,7 @@ class SolverClient(
                 cookies = s.cookies,
                 html = s.response,
                 solvedAtMillis = System.currentTimeMillis(),
+                challengeFound = parsed.message?.contains(NOT_DETECTED, ignoreCase = true) != true,
             )
         }
     }
@@ -290,5 +293,8 @@ class SolverClient(
         const val DEFAULT_MAX_TIMEOUT_SECONDS = 60L
         const val EXTRA_WAIT_SECONDS = 15L
         const val GONE_CHECK_MILLIS = 50L
+
+        /** FlareSolverr's message is "Challenge not detected!" when there was nothing to solve. */
+        const val NOT_DETECTED = "challenge not detected"
     }
 }

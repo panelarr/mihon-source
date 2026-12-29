@@ -49,6 +49,9 @@ class ChallengesTest {
         assertFalse(Challenges.isChallenge(response(403, "<h1>Forbidden</h1>", "Server" to "nginx")))
         assertFalse(Challenges.isChallenge(response(404, "<title>Just a moment...</title>", "Server" to "cloudflare")))
         assertFalse(Challenges.isChallenge(response(200, "", "cf-mitigated" to "challenge")))
+        // An API's own refusal, passed on by the protecting server.
+        assertFalse(Challenges.isChallenge(response(403, """{"message":"no"}""", "Server" to "cloudflare")))
+        assertFalse(Challenges.isChallenge(response(503, "", "Server" to "cloudflare", "Content-Type" to "application/problem+json")))
     }
 
     @Test
