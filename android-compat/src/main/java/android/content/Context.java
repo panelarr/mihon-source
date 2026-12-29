@@ -5,6 +5,7 @@ package android.content;
 import android.content.pm.ApplicationInfo;
 import android.content.res.Resources;
 import java.io.File;
+import java.util.concurrent.Executor;
 
 /**
  * Android's abstract Context. Only the members extensions use are declared; the host's
@@ -70,5 +71,24 @@ public abstract class Context {
 
     public final CharSequence getText(int resId) {
         return getResources().getText(resId);
+    }
+
+    public final String getString(int resId, Object... formatArgs) {
+        return getResources().getString(resId, formatArgs);
+    }
+
+    public final int getColor(int resId) {
+        return getResources().getColor(resId);
+    }
+
+    /** Runs on the main thread, as Android's does. */
+    public Executor getMainExecutor() {
+        return new android.os.Handler(getMainLooper())::post;
+    }
+
+    /** The service of a class, for the classes this host has one of; else null. */
+    public final <T> T getSystemService(Class<T> serviceClass) {
+        if (serviceClass != android.app.ActivityManager.class) return null;
+        return serviceClass.cast(getSystemService(ACTIVITY_SERVICE));
     }
 }

@@ -27,6 +27,17 @@ public class Resources {
         return m;
     }
 
+    /**
+     * A phone's configuration in the process's language. A copy each time: all extensions share
+     * these Resources, and one changing it mustn't change what the others see.
+     */
+    public Configuration getConfiguration() {
+        return Configuration.phone(
+                Math.round(metrics.widthPixels / metrics.density),
+                Math.round(metrics.heightPixels / metrics.density),
+                metrics.densityDpi);
+    }
+
     public static Resources getSystem() {
         return SYSTEM;
     }
@@ -60,6 +71,38 @@ public class Resources {
     }
 
     public int getDimensionPixelSize(int id) {
+        return 0;
+    }
+
+    public boolean getBoolean(int id) {
+        return false;
+    }
+
+    public int getInteger(int id) {
+        return 0;
+    }
+
+    public int[] getIntArray(int id) {
+        return new int[0];
+    }
+
+    public CharSequence[] getTextArray(int id) {
+        return new CharSequence[0];
+    }
+
+    public String getQuantityString(int id, int quantity) {
+        return "";
+    }
+
+    public String getQuantityString(int id, int quantity, Object... formatArgs) {
+        return "";
+    }
+
+    public CharSequence getQuantityText(int id, int quantity) {
+        return "";
+    }
+
+    public int getDimensionPixelOffset(int id) {
         return 0;
     }
 

@@ -37,6 +37,27 @@ public class DisplayMetrics {
         ydpi = DENSITY_DEFAULT;
     }
 
+    public boolean equals(DisplayMetrics o) {
+        return o != null
+                && widthPixels == o.widthPixels
+                && heightPixels == o.heightPixels
+                && density == o.density
+                && densityDpi == o.densityDpi
+                && scaledDensity == o.scaledDensity
+                && xdpi == o.xdpi
+                && ydpi == o.ydpi;
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        return other instanceof DisplayMetrics && equals((DisplayMetrics) other);
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(widthPixels, heightPixels, density, densityDpi, scaledDensity, xdpi, ydpi);
+    }
+
     @Override
     public String toString() {
         return "DisplayMetrics{density=" + density + ", width=" + widthPixels + ", height=" + heightPixels + "}";
