@@ -5,6 +5,7 @@
 
 package panelarr.testext.lib14
 
+import android.os.SystemClock
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
@@ -62,7 +63,11 @@ class Lib14Source : HttpSource() {
         filters: FilterList,
     ): Request = GET("$baseUrl/html/search?q=$query&page=$page", headers)
 
-    override fun searchMangaParse(response: Response): MangasPage = popularMangaParse(response)
+    /** "android:missing" reaches, inside an Rx operator, for a method the service lacks. */
+    override fun searchMangaParse(response: Response): MangasPage {
+        if (response.request.url.queryParameter("q") == "android:missing") SystemClock.missingMethod()
+        return popularMangaParse(response)
+    }
 
     override fun mangaDetailsParse(response: Response): SManga {
         val document = response.asJsoup()

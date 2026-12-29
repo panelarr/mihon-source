@@ -103,7 +103,11 @@ class MihonSources(
             if (e is VirtualMachineError && e !is OutOfMemoryError && e !is StackOverflowError) throw e
             // The caller was cancelled (not a call timeout): that isn't the source's failure.
             currentCoroutineContext().ensureActive()
-            val status = webViewFailure(source.id, started, e) ?: SourceErrors.toStatus(e, source.id, answer.kind)
+            // One load of an extension: what's known of its classes holds until it's updated.
+            val extension = "${source.extension.pkgName}:${source.extension.versionCode}"
+            val status =
+                webViewFailure(source.id, started, e, extension)
+                    ?: SourceErrors.toStatus(e, source.id, answer.kind, answer.status, extension)
             metrics?.sourceCall(source.id, operation, SourceErrors.outcome(status), Duration.ofNanos(System.nanoTime() - started))
             throw status
         }
@@ -152,6 +156,7 @@ class MihonSources(
         sourceId: Long,
         started: Long,
         error: Throwable,
+        extension: String,
     ): StatusException? {
         // A call that never reached the source has no WebView to blame either.
         if (SourceErrors.siteAnswered(error) || (error is StatusException && SourceErrors.isTitleBusy(error))) return null
@@ -159,7 +164,7 @@ class MihonSources(
             return if (browser.changedSince(started)) SourceErrors.webViewChanged() else SourceErrors.webViewUnavailable(it)
         }
         // Extensions also try a WebView they can do without: then the network failing is still the reason.
-        if (SourceErrors.transportFailed(error) || SourceErrors.alreadyDefinite(error)) return null
+        if (SourceErrors.transportFailed(error) || SourceErrors.alreadyDefinite(error, extension)) return null
         // The extension's own withTimeout throws the same type, but before the call's time is up.
         if (error is TimeoutCancellationException && System.nanoTime() - started >= callTimeout.toNanos()) return null
         val missing = webViewMissing(sourceId, started)

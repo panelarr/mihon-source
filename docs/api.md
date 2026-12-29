@@ -194,7 +194,19 @@ Failures use gRPC status codes. Calls for one title of one source run one after 
 | `SOURCE_DOWN` | The site is unreachable, timed out (also HTTP 408 and 425), failed (5xx) or sent an answer that couldn't be read, such as a web page where the extension expects JSON. If an unreadable answer keeps coming back, the site may have changed or the extension may be outdated; the service logs the source ID and the exception type, with the missing fields and their class, and the HTTP status and content type of the last answer and whether it came through the solver. When that answer was an HTTP error, or a solver's copy of a page, the reason is that error's or `CLOUDFLARE_CHALLENGE` instead | `UNAVAILABLE` | 503 |
 | `NOT_FOUND` | The source, series, chapter or page doesn't exist | `NOT_FOUND` | 404 |
 | `LOGIN_REQUIRED` | The site wants a login | `UNAUTHENTICATED` / `PERMISSION_DENIED` | 401 / 403 |
-| `UNSUPPORTED` | This call can't work as things are: the source doesn't support it, the site turned it down with another HTTP status (405, for example), or it needs a WebView the service can't provide. Don't retry | `UNIMPLEMENTED` | 501 |
+| `UNSUPPORTED` | This call can't work as things are: the source doesn't support it, the site turned it down with another HTTP status (405, for example), it needs a WebView the service can't provide, or the extension [needs an Android class or method the service doesn't have](#what-the-service-doesnt-have). Don't retry | `UNIMPLEMENTED` | 501 |
+
+### What the service doesn't have
+
+The service stands in for only part of Android. An extension that reaches for a class, method or field it lacks fails with `UNSUPPORTED`, and the message names it:
+
+```
+this extension needs something the service doesn't have: android.example.Thing.method(); the site's last answer was HTTP 403
+```
+
+Extensions often get there while handling an error answer, so when the last answer of the site was an HTTP error, the message ends with it. The reason stays `UNSUPPORTED` whatever that answer was, as the same code would fail again. The service logs one warning for each extension and missing thing, with the source ID and the same text; later calls are logged at debug level.
+
+Only the failure itself and its causes count: a missing class that another error merely suppressed, say after trying an optional way first, leaves that error's reason as it is. Something missing from the service's own code is the service's fault, and reports as such, not as `UNSUPPORTED`.
 
 A WebView refused because the service can't tell which of an extension's sources it works for (see [extensions](extensions.md#webview)) adds `detail=WEBVIEW_SOURCE_UNKNOWN` to the `ErrorInfo` metadata of its `UNSUPPORTED` error. Like `detail=WEBVIEW_UNAVAILABLE` on `SOURCE_DOWN`, it refines the reason.
 
