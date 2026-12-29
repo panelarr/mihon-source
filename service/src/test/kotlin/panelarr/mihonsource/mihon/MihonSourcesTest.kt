@@ -7,6 +7,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
 import com.google.rpc.ErrorInfo
 import eu.kanade.tachiyomi.network.HttpException
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
@@ -21,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
@@ -30,6 +32,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.internal.http2.ConnectionShutdownException
@@ -39,6 +43,12 @@ import org.junit.jupiter.api.io.TempDir
 import org.slf4j.LoggerFactory
 import panelarr.mihonsource.extension.ExtensionManager
 import panelarr.mihonsource.extension.ExtensionRecord
+import panelarr.mihonsource.network.FileIntegrationsStore
+import panelarr.mihonsource.network.LastAnswer
+import panelarr.mihonsource.network.ProfileResolver
+import panelarr.mihonsource.network.SolverClient
+import panelarr.mihonsource.network.SourceNetworks
+import panelarr.mihonsource.secret.SecretBox
 import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -393,6 +403,81 @@ class MihonSourcesTest {
             event.formattedMessage,
         )
         assertNull(event.throwableProxy)
+    }
+
+    private val lenient = Json { ignoreUnknownKeys = true }
+
+    @Serializable
+    private data class Chapters(
+        val chapters: List<Int>,
+        val total: Int,
+    )
+
+    @Test
+    fun `an unreadable answer is logged with the missing fields, their class and the kind of answer only`() {
+        val logger = LoggerFactory.getLogger(SourceErrors::class.java) as Logger
+        val appender = ListAppender<ILoggingEvent>().apply { start() }
+        logger.addAppender(appender)
+        val error =
+            assertFailsWith<SerializationException> {
+                lenient.decodeFromString<Chapters>("""{"message":"secret"}""")
+            }
+
+        fun status(
+            status: Int,
+            way: LastAnswer.Way,
+        ) = SourceErrors.toStatus(error, 1, LastAnswer.Kind(status, "application/json", way))
+        try {
+            assertEquals("the source sent an answer that couldn't be read", status(200, LastAnswer.Way.DIRECT).status.description)
+            // What the extension took for the answer wasn't one: say what it was.
+            assertEquals("CLOUDFLARE_CHALLENGE", SourceErrors.outcome(status(200, LastAnswer.Way.SOLVER_COPY)))
+            val refused = status(403, LastAnswer.Way.AFTER_SOLVING)
+            assertEquals("the source refused the request (HTTP 403)", refused.status.description)
+        } finally {
+            logger.detachAppender(appender)
+        }
+        assertEquals(3, appender.list.size)
+        assertEquals(
+            "Source 1 sent an answer that couldn't be read (kotlinx.serialization.MissingFieldException: no chapters, total of " +
+                "panelarr.mihonsource.mihon.MihonSourcesTest.Chapters; last answer: HTTP 200, application/json, the solver's copy)",
+            appender.list[1].formattedMessage,
+        )
+        assertTrue(appender.list.none { "secret" in it.formattedMessage || it.throwableProxy != null })
+    }
+
+    @Test
+    fun `an unreadable answer is explained by the last answer the call got`() {
+        val (sources, source) = sources()
+        val network =
+            SourceNetworks(
+                ProfileResolver(FileIntegrationsStore(dir), SecretBox.load(dir.resolve("secret.key"), null)),
+                dir.resolve("cookies"),
+                SolverClient(OkHttpClient()),
+            ).forSource(source.id)
+        val site = MockWebServer()
+        site.enqueue(
+            MockResponse
+                .Builder()
+                .code(403)
+                .body("no")
+                .build(),
+        )
+        site.start()
+        site.use {
+            val status =
+                assertFailsWith<StatusException> {
+                    runBlocking {
+                        sources.call(source, "test") {
+                            network.client
+                                .newCall(Request.Builder().url(site.url("/")).build())
+                                .await()
+                                .close()
+                            throw SerializationException("unexpected token")
+                        }
+                    }
+                }
+            assertEquals("the source refused the request (HTTP 403)", status.status.description)
+        }
     }
 
     @Test

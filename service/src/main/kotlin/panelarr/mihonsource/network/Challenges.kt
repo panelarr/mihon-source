@@ -4,6 +4,7 @@ package panelarr.mihonsource.network
 
 import okhttp3.Cookie
 import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Response
 
 /** Recognizes anti-bot challenge pages and turns solver cookies into OkHttp cookies. */
@@ -22,6 +23,10 @@ object Challenges {
             "<title>attention required! | cloudflare</title>",
         )
 
+    /** Strings of a challenge page itself. The other markers are also in pages behind one. */
+    private val PAGE_MARKERS =
+        listOf("<title>just a moment...</title>", "_cf_chl_opt", "<title>attention required! | cloudflare</title>")
+
     /** How much of a body is inspected; challenge pages are small. */
     private const val PEEK_BYTES = 64L * 1024
 
@@ -32,13 +37,39 @@ object Challenges {
      * Whether [response] is an anti-bot challenge: a 403 or 503 that says so in its
      * `cf-mitigated` header, comes from a Cloudflare server, or carries a challenge page.
      * The Server header alone isn't enough, because proxies and CDNs rewrite or drop it.
+     *
+     * A JSON body without that header is the site's own answer, whichever server passed it on:
+     * challenges are pages. A solver could only fetch the same refusal again.
      */
     fun isChallenge(response: Response): Boolean {
         if (!isCandidate(response)) return false
         if (response.header("cf-mitigated")?.trim()?.equals("challenge", ignoreCase = true) == true) return true
+        val body = runCatching { response.peekBody(PEEK_BYTES).string().lowercase() }.getOrNull()
+        if (isJson(response, body)) return false
         if (response.header("Server")?.trim()?.lowercase() in CHALLENGE_SERVERS) return true
-        val body = runCatching { response.peekBody(PEEK_BYTES).string().lowercase() }.getOrNull() ?: return false
-        return BODY_MARKERS.any { it in body }
+        return body != null && BODY_MARKERS.any { it in body }
+    }
+
+    /** Whether [html], from a solver's browser, is still a challenge page. */
+    fun isChallengePage(html: String): Boolean {
+        val start = html.take(PEEK_BYTES.toInt()).lowercase()
+        return PAGE_MARKERS.any { it in start }
+    }
+
+    private fun isJson(
+        response: Response,
+        body: String?,
+    ): Boolean {
+        val subtype =
+            response
+                .header("Content-Type")
+                ?.toMediaTypeOrNull()
+                ?.subtype
+                ?.lowercase()
+        val start = body?.removePrefix("\uFEFF")?.trimStart()?.firstOrNull()
+        // A page is a page, whatever it is labelled as.
+        if (start == '<') return false
+        return subtype == "json" || subtype?.endsWith("+json") == true || start == '{' || start == '['
     }
 
     fun toCookies(

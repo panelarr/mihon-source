@@ -19,11 +19,14 @@ import panelarr.mihonsource.secret.SecretBox
 import java.nio.file.Path
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 
 /** The answer built from the solver's page, when the site still challenges after solving. */
 class SolverFallbackTest {
@@ -48,7 +51,6 @@ class SolverFallbackTest {
         val answers: List<Answer>,
         val solved: List<String>,
         val solvingAtOnce: Int,
-        val siteRequests: Int,
     )
 
     private fun server(response: (RecordedRequest) -> MockResponse) =
@@ -71,14 +73,12 @@ class SolverFallbackTest {
         configure: Request.Builder.() -> Unit = {},
         page: (String) -> String,
     ): Run {
-        val siteRequests = AtomicInteger()
         val challenged = CountDownLatch(paths.size)
         val solved = Collections.synchronizedList(mutableListOf<String>())
         val solving = AtomicInteger()
         val solvingAtOnce = AtomicInteger()
         val site =
             server {
-                siteRequests.incrementAndGet()
                 challenged.countDown()
                 MockResponse
                     .Builder()
@@ -137,7 +137,7 @@ class SolverFallbackTest {
                                     }
                                 }
                             }.map { it.get(WAIT_SECONDS, TimeUnit.SECONDS) }
-                    return Run(answers, solved.toList(), solvingAtOnce.get(), siteRequests.get())
+                    return Run(answers, solved.toList(), solvingAtOnce.get())
                 } finally {
                     executor.shutdownNow()
                 }
@@ -189,14 +189,13 @@ class SolverFallbackTest {
     }
 
     @Test
-    fun `another method than GET gets the challenge response`() {
-        val run = run("/api", configure = { post("q".toRequestBody()) }) { viewerPage(json) }
+    fun `another method than GET fails with the challenge`() {
+        val failure =
+            assertFailsWith<ExecutionException> {
+                run("/api", configure = { post("q".toRequestBody()) }) { viewerPage(json) }
+            }
 
-        assertEquals(403, run.answers.single().code)
-        assertEquals("challenge", run.answers.single().body)
-        // The request and its replay with the clearance.
-        assertEquals(2, run.siteRequests)
-        assertEquals(listOf("/api"), run.solved)
+        assertIs<ChallengeException>(failure.cause)
     }
 
     @Test
