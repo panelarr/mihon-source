@@ -29,6 +29,9 @@ class FileCookieJar(
             .toMutableList()
     private var discarded = false
 
+    /** What solvers put into this jar and may still take out again. */
+    internal val trials = CookieTrials(this)
+
     /** The domains cleared or imported (null: the whole jar), with the [CookieClears] mark of the last time. */
     private val barriers = HashMap<String?, Long>()
 
