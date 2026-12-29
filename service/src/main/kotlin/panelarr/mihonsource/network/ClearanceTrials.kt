@@ -21,8 +21,7 @@ internal class ClearanceTrials {
     ) {
         var requests = 0
         var passed = false
-        val solved = mutableSetOf<Cookie>()
-        val replaced = mutableMapOf<Triple<String, String, String>, Cookie>()
+        val solved = mutableListOf<List<Cookie>>()
     }
 
     private val agents = ConcurrentHashMap<String, String>()
@@ -43,13 +42,9 @@ internal class ClearanceTrials {
         val trial = trials.getOrPut(url.host) { Trial(jar, agents[url.host]) }
         trial.requests++
         val cookies = Challenges.toCookies(solution, url)
-        val keys = cookies.map(::key).toSet()
-        trial.jar
-            .all()
-            .filter { key(it) in keys && it !in trial.solved }
-            .forEach { trial.replaced[key(it)] = it }
+        solution.userAgent?.let { agents[url.host] = it }
+        trial.jar.trials.hold(url, cookies)
         trial.solved += cookies
-        keep(solution, url, trial.jar)
     }
 
     /** A request that used the clearance of [host] is over; [passed] when it got past the challenge. */
@@ -62,21 +57,9 @@ internal class ClearanceTrials {
         trial.passed = trial.passed || passed
         if (--trial.requests > 0) return
         trials.remove(host)
+        trial.solved.forEach { trial.jar.trials.release(it, trial.passed) }
         if (trial.passed) return
         if (trial.agentBefore == null) agents.remove(host) else agents[host] = trial.agentBefore
-        trial.jar.removeIf { it in trial.solved }
-        // What the site set meanwhile is newer than what the solver's cookies replaced.
-        val present =
-            trial.jar
-                .all()
-                .map(::key)
-                .toSet()
-        trial.jar.merge(
-            trial.replaced
-                .filterKeys { it !in present }
-                .values
-                .toList(),
-        )
     }
 
     /** Keeps [solution]'s clearance without a trial. */
@@ -86,8 +69,6 @@ internal class ClearanceTrials {
         jar: FileCookieJar,
     ) {
         solution.userAgent?.let { agents[url.host] = it }
-        jar.saveFromResponse(url, Challenges.toCookies(solution, url))
+        jar.trials.keep(url, Challenges.toCookies(solution, url))
     }
-
-    private fun key(cookie: Cookie) = Triple(cookie.name, cookie.domain, cookie.path)
 }

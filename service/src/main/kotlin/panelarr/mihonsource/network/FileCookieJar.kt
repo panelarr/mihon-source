@@ -29,6 +29,9 @@ class FileCookieJar(
             .toMutableList()
     private var discarded = false
 
+    /** What solvers put into this jar and may still take out again. */
+    internal val trials = CookieTrials(this)
+
     /** The domains cleared or imported (null: the whole jar), with the [CookieClears] mark of the last time. */
     private val barriers = HashMap<String?, Long>()
 
@@ -167,7 +170,9 @@ class FileCookieJar(
         generation = mark
     }
 
-    private fun outdated(
+    /** Whether [cookie], brought by work that started at the mark [since], has been cleared since. */
+    @Synchronized
+    internal fun outdated(
         cookie: Cookie,
         since: Long,
     ): Boolean = barriers.any { (domain, mark) -> mark > since && (domain == null || within(cookie.domain, domain)) }

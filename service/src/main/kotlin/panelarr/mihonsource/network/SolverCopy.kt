@@ -42,6 +42,13 @@ internal object SolverCopy {
         }
     }
 
+    /** Whether the site answered the solver with an error object. */
+    fun isError(solution: Solution): Boolean = solution.html?.let(BrowserViewer::rawText)?.let(::isError) == true
+
+    /** Whether [response] is an error object. */
+    fun isError(response: Response): Boolean =
+        runCatching { response.peekBody(PEEK_BYTES).string() }.getOrNull()?.let { isError(it.removePrefix("\uFEFF")) } == true
+
     /** [solution]'s page as the answer to [request], when [problem] has none. */
     fun response(
         request: Request,
@@ -88,8 +95,16 @@ internal object SolverCopy {
             success == false || state in FAILED_STATES || status in FAILED_STATUSES -> true
             ERROR_FIELDS.any { name -> fields[name]?.let { !isEmpty(it) } == true } -> true
             success == true || saysSuccess(fields) -> false
-            else -> reportsOnly
+            else -> reportsOnly || isFailureBesideEmpty(fields)
         }
+    }
+
+    /** A code and a message that report a failure, beside nothing but empty lists or objects. */
+    private fun isFailureBesideEmpty(fields: Map<String, JsonElement>): Boolean {
+        val said = fields.filterValues { !(it is JsonObject && it.isEmpty()) && !(it is JsonArray && it.isEmpty()) }
+        return said.number("code") in FAILED_STATUSES &&
+            said.keys.any { it in MESSAGE_FIELDS } &&
+            said.all { (name, value) -> isReport(name, value) }
     }
 
     /** Whether the field is one that error objects are made of. A message is one only as text. */
@@ -116,6 +131,9 @@ internal object SolverCopy {
         }
 
     private const val HTTP_OK = 200
+
+    /** How much of a response is read to tell an error object; they are small. */
+    private const val PEEK_BYTES = 64L * 1024
     private val SUCCESS = 200..299
     private val ERRORS = 300..599
     private val FAILED_STATUSES = 400..599

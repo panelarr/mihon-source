@@ -192,6 +192,9 @@ class SolverApiCallsTest {
             """{"code":1001,"msg":"bad signature"}""",
             """{"status":false,"message":"no"}""",
             """{"detail":"Not found"}""",
+            """{"code":403,"message":"no","data":{}}""",
+            """{"code":"401","msg":"no","data":[]}""",
+            """{"code":500,"message":"oops","data":null,"result":{}}""",
         )) {
             page = { viewerPage(error) }
             time += SolverPauses.PAUSE.toNanos()
@@ -218,6 +221,13 @@ class SolverApiCallsTest {
             """{"detail":{"id":1}}""",
             """{"code":0,"detail":{"id":1,"name":"x"}}""",
             """{"id":1,"code":"404","title":"Room"}""",
+            """{"code":404,"data":{}}""",
+            """{"code":404,"message":"Room","data":{"id":1}}""",
+            """{"code":404,"message":"Room","data":[1]}""",
+            """{"code":404,"message":"Room","data":0}""",
+            """{"code":200,"message":"","data":{}}""",
+            """{"id":404,"message":"Room","data":{}}""",
+            """{"code":1001,"message":"Room","data":{}}""",
         )) {
             page = { viewerPage(data) }
             assertEquals(Answer(200, data), call("/api/1"), data)
@@ -415,7 +425,149 @@ class SolverApiCallsTest {
 
         parts.forEach(pauses::foundNothing)
 
-        assertEquals(listOf(false, true, true), parts.map { pauses.isPaused(it, copyWanted = true) })
+        assertEquals(listOf(false, true, true), parts.map { pauses.isPaused(it, "/", copyWanted = true) })
+    }
+
+    @Test
+    fun `a leading language code doesn't count as the part of the site by itself`() {
+        site = { challenge() }
+        page = { if ("/api/" in it) viewerPage(REFUSAL) else "<p>page</p>" }
+
+        for (language in listOf("en", "pt-BR", "zh_Hans", "es-419", "fil")) {
+            assertFailsWith<ChallengeException> { call("/$language/api/1") }
+            assertFailsWith<ChallengeException> { call("/$language/api/2") }
+            assertEquals(200, call("/$language/title/1").code)
+        }
+
+        assertEquals(10, solved.size)
+        assertTrue(solved.none { it.endsWith("/api/2") })
+    }
+
+    @Test
+    fun `one copy that is no error object starts no pause`() {
+        site = { challenge() }
+        val pages =
+            mapOf(
+                "/a/1" to "<html><body>Home</body></html>",
+                "/b/1" to "<html><head><title>Just a moment...</title></head></html>",
+                "/c/1" to "",
+            )
+        page = { pages[it] ?: "<p>page</p>" }
+
+        assertFailsWith<ChallengeException> { call("/a/1") { header("Accept", "application/json") } }
+        assertFailsWith<ChallengeException> { call("/b/1") }
+        call("/c/1")
+
+        for (part in listOf("a", "b", "c")) assertEquals(200, call("/$part/2").code, part)
+    }
+
+    @Test
+    fun `one refusal after solving that is no error object starts no pause`() {
+        val members =
+            MockResponse
+                .Builder()
+                .code(403)
+                .body("<p>Members only</p>")
+                .build()
+        site = { if (cleared(it)) members else challenge() }
+
+        assertEquals(403, call("/title/1").code)
+        assertEquals(403, call("/title/2").code)
+
+        assertEquals(listOf("/title/1", "/title/2"), solved.toList())
+    }
+
+    /** Refusals that no error object gives away: the solver's copy, or the site's answer after the round. */
+    private fun unknownRefusals(): Map<String, () -> Unit> {
+        fun after(
+            type: String,
+            body: String,
+        ): () -> Unit =
+            {
+                val refusal =
+                    MockResponse
+                        .Builder()
+                        .code(403)
+                        .addHeader("Content-Type", type)
+                        .body(body)
+                        .build()
+                site = { if (cleared(it)) refusal else challenge() }
+            }
+
+        fun copy(html: String): () -> Unit =
+            {
+                site = { challenge() }
+                page = { html }
+            }
+        return mapOf(
+            "web-page" to copy("<html><body>Home</body></html>"),
+            "block-page" to copy("<html><head><title>Just a moment...</title></head></html>"),
+            "text" to after("text/plain", "no"),
+            "empty" to after("text/plain", ""),
+            "html" to after("text/html", "<p>Members only</p>"),
+            "unknown-json" to after("application/json", """{"code":403,"data":null,"trace":"x"}"""),
+        )
+    }
+
+    private val jsonOnly: Request.Builder.() -> Unit = { header("Accept", "application/json") }
+
+    private fun tryCall(path: String) = runCatching { call(path, configure = jsonOnly) }
+
+    @Test
+    fun `refusals of any kind are asked about only a few times in a row`() {
+        for ((kind, refuse) in unknownRefusals()) {
+            refuse()
+            solved.clear()
+
+            repeat(CALLS) { tryCall("/$kind/$it") }
+            assertEquals(FEW, solved.size, kind)
+
+            // And again a few once the pause is over.
+            time += SolverPauses.PAUSE.toNanos()
+            repeat(CALLS) { tryCall("/$kind/$it") }
+            assertEquals(2 * FEW, solved.size, kind)
+        }
+    }
+
+    @Test
+    fun `one page's refusals don't hold up the site's other pages`() {
+        site = { challenge() }
+        page = { if (it == "/title/1") "<html><head><title>Just a moment...</title></head></html>" else "<p>page</p>" }
+
+        repeat(CALLS) { assertFailsWith<ChallengeException> { call("/title/1") } }
+
+        assertEquals(FEW, solved.size)
+        assertEquals(200, call("/title/2").code)
+    }
+
+    @Test
+    fun `a copy that works starts the page's count again`() {
+        site = { challenge() }
+        val blocked = "<html><head><title>Just a moment...</title></head></html>"
+        for (answer in listOf(blocked, blocked, "<p>page</p>", blocked, blocked, "<p>page</p>")) {
+            page = { answer }
+            runCatching { call("/title/1") }
+        }
+
+        assertEquals(6, solved.size)
+    }
+
+    @Test
+    fun `a round that works starts the part's count again`() {
+        unknownRefusals().getValue("html")()
+        repeat(FEW - 1) { call("/title/$it") }
+
+        solverMessage = DETECTED
+        val refusing = site
+        site = { if (cleared(it)) ok("in") else challenge() }
+        call("/title/works")
+
+        solverMessage = NOT_DETECTED
+        site = refusing
+        solved.clear()
+        network.jar().clear()
+        repeat(CALLS) { tryCall("/title/again-$it") }
+        assertEquals(FEW, solved.size)
     }
 
     @Test
@@ -489,6 +641,8 @@ class SolverApiCallsTest {
         const val WAIT_SECONDS = 30L
         const val SETTLE_MILLIS = 500L
         const val POLL_MILLIS = 10L
+        const val CALLS = 50
+        const val FEW = 3
 
         fun cleared(request: RecordedRequest) =
             "clearance=yes" in request.headers["Cookie"].orEmpty() && request.headers["User-Agent"] == SOLVER_AGENT
