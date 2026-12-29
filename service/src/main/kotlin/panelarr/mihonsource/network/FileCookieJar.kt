@@ -170,7 +170,9 @@ class FileCookieJar(
         generation = mark
     }
 
-    private fun outdated(
+    /** Whether [cookie], brought by work that started at the mark [since], has been cleared since. */
+    @Synchronized
+    internal fun outdated(
         cookie: Cookie,
         since: Long,
     ): Boolean = barriers.any { (domain, mark) -> mark > since && (domain == null || within(cookie.domain, domain)) }

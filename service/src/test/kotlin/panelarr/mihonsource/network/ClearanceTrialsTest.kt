@@ -101,6 +101,92 @@ class ClearanceTrialsTest {
         assertEquals(emptyList(), jar.all())
     }
 
+    // Each `CookieClears.during` is a request: what it brings is as old as its start.
+
+    private val login by lazy { session("login") }
+
+    @Test
+    fun `a login imported while a round runs stays when a later round replaces it and none passes`() {
+        // Of one source, which shares a host's trial, and of two sharing a jar.
+        for ((oneSource, olderEndsLast) in listOf(true to true, true to false, false to true, false to false)) {
+            jar.clear()
+            val older = ClearanceTrials()
+            val younger = if (oneSource) older else ClearanceTrials()
+            CookieClears.during {
+                jar.replace(listOf(login))
+                older.round("older")
+                if (olderEndsLast) {
+                    CookieClears.during {
+                        younger.round("younger")
+                        younger.end(url.host, passed = false)
+                    }
+                    older.end(url.host, passed = false)
+                } else {
+                    CookieClears.during {
+                        younger.round("younger")
+                        older.end(url.host, passed = false)
+                        younger.end(url.host, passed = false)
+                    }
+                }
+            }
+            assertEquals("login", session(), "one source: $oneSource, older ends last: $olderEndsLast")
+        }
+    }
+
+    @Test
+    fun `the same login imported again during a round outlasts the next one`() {
+        jar.replace(listOf(login))
+        val other = ClearanceTrials()
+        CookieClears.during { trials.round("first") }
+        jar.replace(listOf(login))
+        CookieClears.during {
+            other.round("second")
+            trials.end(url.host, passed = false)
+            other.end(url.host, passed = false)
+        }
+        assertEquals("login", session())
+    }
+
+    @Test
+    fun `an older solver cookie isn't put over a newer one from the site`() {
+        val passing = trials.round("passing", "a.${url.host}")
+        val failing = trials.round("failing", "b.${url.host}")
+        trials.end(passing.host, passed = true)
+        jar.saveFromResponse(url, listOf(session("renewed")))
+        trials.round("failing again", failing.host)
+        trials.end(failing.host, passed = false)
+        trials.end(failing.host, passed = false)
+        assertEquals("renewed", session())
+    }
+
+    @Test
+    fun `a clearance from before a clear doesn't come back when it passed`() {
+        jar
+        val other = ClearanceTrials()
+        CookieClears.during {
+            trials.round("before")
+            jar.erase()
+            CookieClears.during {
+                other.round("after")
+                trials.end(url.host, passed = true)
+                other.end(url.host, passed = false)
+            }
+        }
+        assertEquals(emptyList(), jar.all())
+    }
+
+    @Test
+    fun `rounds that are over leave nothing behind for later ones`() {
+        trials.round("first")
+        trials.end(url.host, passed = false)
+        jar.removeIf { true }
+
+        trials.round("second")
+        trials.end(url.host, passed = false)
+
+        assertEquals(emptyList(), jar.all())
+    }
+
     @Test
     fun `a clearance stays while a request uses it, and for good once one got past`() {
         begin("solver")

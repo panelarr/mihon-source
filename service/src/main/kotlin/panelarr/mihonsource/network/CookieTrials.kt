@@ -25,7 +25,9 @@ internal class CookieTrials(
         var since: Long,
     ) {
         var rounds = 0
-        val solved = mutableSetOf<Cookie>()
+
+        /** The solvers' cookies, with the [CookieClears] mark of the request each came for. */
+        val solved = mutableMapOf<Cookie, Long>()
         val passed = mutableListOf<Cookie>()
     }
 
@@ -40,14 +42,16 @@ internal class CookieTrials(
         val present = jar.all().associateBy(::key)
         cookies.associateBy(::key).forEach { (key, cookie) ->
             val current = present[key]
-            val entry = held.getOrPut(key) { Held(current, CookieClears.startedAt()) }
-            // Stored since the last round began, and by no solver.
-            if (current != null && current != entry.own && current !in entry.solved) {
+            val entry = held.getOrPut(key) { Held(current, jar.generation) }
+            // Not a solver's: what is there now, or that nothing is, is newer than any clearance that passed.
+            if (current !in entry.solved) entry.passed.clear()
+            if (current != null && current !in entry.solved) {
+                // Read under the jar's lock, so only a clear or import from now on makes it out of date.
                 entry.own = current
-                entry.since = CookieClears.startedAt()
+                entry.since = jar.generation
             }
             entry.rounds++
-            entry.solved += cookie
+            entry.solved[cookie] = CookieClears.startedAt()
         }
         jar.saveFromResponse(url, cookies)
     }
@@ -59,7 +63,7 @@ internal class CookieTrials(
     ) = synchronized(jar) {
         cookies.forEach { cookie ->
             held[key(cookie)]?.let {
-                it.solved += cookie
+                it.solved[cookie] = CookieClears.startedAt()
                 it.passed += cookie
             }
         }
@@ -91,6 +95,7 @@ internal class CookieTrials(
         val current = jar.all().find { key(it) == key }
         // What the site set meanwhile is newer than anything here.
         if (current != null && current !in entry.solved) return
+        entry.passed.removeAll { jar.outdated(it, entry.solved.getValue(it)) }
         if (entry.passed.isNotEmpty()) {
             if (current != null && current !in entry.passed) jar.merge(listOf(entry.passed.last()))
             return
