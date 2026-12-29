@@ -206,7 +206,9 @@ this extension needs something the service doesn't have: android.example.Thing.m
 
 Extensions often get there while handling an error answer, so when the last answer of the site was an HTTP error, the message ends with it. The reason stays `UNSUPPORTED` whatever that answer was, as the same code would fail again. The service logs one warning for each extension and missing thing, with the source ID and the same text; later calls are logged at debug level.
 
-Only the failure itself and its causes count: a missing class that another error merely suppressed, say after trying an optional way first, leaves that error's reason as it is. Something missing from the service's own code is the service's fault, and reports as such, not as `UNSUPPORTED`.
+Only the failure itself and its causes count: a missing class that another error merely suppressed, say after trying an optional way first, leaves that error's reason as it is. Something missing from the service's own code is the service's fault, and reports as such, not as `UNSUPPORTED`; so does a method or field missing from a library the service brings for extensions, such as OkHttp or jsoup.
+
+A static initialiser fails with the missing thing only once, so the service remembers the classes that did, to name it again later. It keeps the 500 used last, for all extensions together: a failed class may be forgotten after 500 others, and a class that only refers to a forgotten one then fails as an internal error.
 
 A WebView refused because the service can't tell which of an extension's sources it works for (see [extensions](extensions.md#webview)) adds `detail=WEBVIEW_SOURCE_UNKNOWN` to the `ErrorInfo` metadata of its `UNSUPPORTED` error. Like `detail=WEBVIEW_UNAVAILABLE` on `SOURCE_DOWN`, it refines the reason.
 

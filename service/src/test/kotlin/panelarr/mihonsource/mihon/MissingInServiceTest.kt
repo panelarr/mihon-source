@@ -87,6 +87,40 @@ class MissingInServiceTest {
     }
 
     @Test
+    fun `a member missing from a library the service brings isn't the extension's need`() {
+        val own =
+            listOf(
+                NoSuchMethodError("'okhttp3.Request okhttp3.Request\$Builder.gone()'"),
+                NoSuchMethodError("'void kotlinx.coroutines.BuildersKt.gone()'"),
+                NoSuchFieldError("Class org.jsoup.nodes.Document does not have member field 'int gone'"),
+                again("java.lang.NoSuchMethodError: 'void okio.Buffer.gone()'"),
+                AbstractMethodError(
+                    "Receiver class panelarr.mihonsource.network.Gone does not define or inherit an implementation of " +
+                        "the resolved method 'abstract void a()' of interface okhttp3.Interceptor.",
+                ),
+            )
+        for (error in own) {
+            assertNull(MissingInService.find(error), error.toString())
+            val events = logged { assertEquals(Status.Code.INTERNAL, SourceErrors.toStatus(error, 1).status.code) }
+            assertNotNull(events.single().throwableProxy, "the stack stays in the log")
+        }
+        // A whole class the service doesn't bring is still a need of the extension's.
+        assertEquals("okhttp3.brotli.Gone", MissingInService.find(NoClassDefFoundError("okhttp3/brotli/Gone")))
+    }
+
+    @Test
+    fun `two extensions that miss the same thing each get their warning`() {
+        val error = NoSuchMethodError("'void android.x.Twice.a()'")
+
+        val events =
+            logged {
+                for (extension in listOf("first", "second", "first")) SourceErrors.toStatus(error, 1, extension = extension)
+            }
+
+        assertEquals(2, events.count { it.level == Level.WARN })
+    }
+
+    @Test
     fun `one warning for each missing thing, however often it's called`() {
         val events =
             logged {

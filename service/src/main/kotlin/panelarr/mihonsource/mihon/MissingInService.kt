@@ -13,6 +13,26 @@ internal object MissingInService {
     // The service's own code: something missing from it is its fault, whoever ran into it.
     private const val OWN_PACKAGE = "panelarr.mihonsource."
 
+    // What an AbstractMethodError puts before the class that lacks the method.
+    private const val RECEIVER = "Receiver class "
+
+    // Libraries the service brings for extensions, whole as their authors publish them: a member
+    // one of them lacks is a fault of this build, not a stand-in that hasn't got that far.
+    private val BROUGHT =
+        listOf(
+            "kotlin.",
+            "kotlinx.coroutines.",
+            "kotlinx.serialization.",
+            "okhttp3.",
+            "okio.",
+            "com.squareup.zstd.",
+            "org.brotli.",
+            "org.jsoup.",
+            "rx.",
+            "uy.kohesive.injekt.",
+            "org.json.",
+        )
+
     // What the JVM says of an initialiser that failed earlier: the class is there.
     private const val FAILED_INITIALISER = "Could not initialize class "
     private val MISSING_FIELD = Regex("""Class (\S+) does not have member field '\S+ (\S+)'""")
@@ -98,7 +118,10 @@ internal object MissingInService {
                     return null
                 }
             }
-        if (name.startsWith(OWN_PACKAGE)) return null
+        if (name.removePrefix(RECEIVER).startsWith(OWN_PACKAGE)) return null
+        // A whole class of such a library may be one the service doesn't bring; a member can't be.
+        val member = type == "NoSuchMethodError" || type == "NoSuchFieldError"
+        if (member && BROUGHT.any(name::startsWith)) return null
         // One line: an extension can throw these with any text of its own.
         return name
             .lineSequence()
