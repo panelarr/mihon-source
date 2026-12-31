@@ -108,8 +108,13 @@ internal class CookieTrials(
             if (current != null && current !in entry.passed) jar.merge(listOf(last), since = entry.solved.getValue(last))
             return
         }
-        if (current != null) jar.removeIf { it == current }
-        entry.own?.let { jar.merge(listOf(it), since = entry.since) }
+        // Put back over the solver's rather than after removing it, which would lose the user agent bound to it.
+        val own = entry.own?.takeUnless { jar.outdated(it, entry.since) }
+        if (own != null) {
+            jar.merge(listOf(own), since = entry.since)
+        } else if (current != null) {
+            jar.removeIf { it == current }
+        }
     }
 
     private fun Held.came(cookie: Cookie) {
