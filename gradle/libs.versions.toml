@@ -6,7 +6,7 @@ ktlint = "1.8.0"
 junit = "6.1.3"
 armeria = "1.42.0"
 # Armeria brings brotli4j, which has a native decoder. 1.23.0 and older have a known vulnerability
-# (GHSA-x524-jrqf-vwq6). Armeria 1.43.0 brings 1.24.0; see the constraint in service/build.gradle.kts.
+# (GHSA-x524-jrqf-vwq6). Armeria 1.43.0 brings 1.24.0; see the constraint in api/build.gradle.kts.
 brotli4j = "1.24.0"
 # gRPC and protobuf follow the versions Armeria is built with.
 grpc = "1.84.0"
@@ -58,7 +58,7 @@ armeria-grpc-kotlin = { module = "com.linecorp.armeria:armeria-grpc-kotlin" }
 armeria-kotlin = { module = "com.linecorp.armeria:armeria-kotlin" }
 armeria-junit5 = { module = "com.linecorp.armeria:armeria-junit5" }
 
-# brotli4j and its artifacts, all at the same version. Constrained in service/build.gradle.kts.
+# brotli4j and its artifacts, all at the same version. Constrained in api/build.gradle.kts.
 brotli4j = { module = "com.aayushatharva.brotli4j:brotli4j", version.ref = "brotli4j" }
 brotli4j-service = { module = "com.aayushatharva.brotli4j:service", version.ref = "brotli4j" }
 brotli4j-native-linux-amd64 = { module = "com.aayushatharva.brotli4j:native-linux-x86_64", version.ref = "brotli4j" }
