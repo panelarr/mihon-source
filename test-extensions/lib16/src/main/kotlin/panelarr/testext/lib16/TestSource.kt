@@ -5,6 +5,10 @@ package panelarr.testext.lib16
 import android.absent.Gadget
 import android.app.Application
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Rect
 import android.os.SystemClock
 import android.text.InputType
 import androidx.preference.EditTextPreference
@@ -33,7 +37,10 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import uy.kohesive.injekt.injectLazy
@@ -56,6 +63,21 @@ class TestSource(
     ResolvableSource {
     override val name = "Lib16 Test"
     override val supportsLatest = true
+
+    /** Pages under `/scrambled/` come cut up and are put back together here, as some sites' are. */
+    override val client =
+        network.client
+            .newBuilder()
+            .addInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                if (response.request.url.encodedPath
+                        .startsWith("/scrambled/")
+                ) {
+                    unscramble(response)
+                } else {
+                    response
+                }
+            }.build()
 
     private val json: Json by injectLazy()
     private val preferences: SharedPreferences =
@@ -114,6 +136,28 @@ class TestSource(
         }
         if (preferences.getBoolean(PREF_ADULT, false)) url.addQueryParameter("pref_adult", "1")
         return list(url.build().toString())
+    }
+
+    /** Puts the 4 by 4 pieces of a page back in order (they come last first) and encodes it again. */
+    private fun unscramble(response: Response): Response {
+        val bytes = response.body.bytes()
+        val source = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val page = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(page)
+        val width = source.width / PIECES
+        val height = source.height / PIECES
+
+        fun piece(number: Int): Rect {
+            val left = number % PIECES * width
+            val top = number / PIECES * height
+            return Rect(left, top, left + width, top + height)
+        }
+        for (number in 0 until PIECES * PIECES) {
+            canvas.drawBitmap(source, piece(PIECES * PIECES - 1 - number), piece(number), null)
+        }
+        val out = Buffer()
+        page.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out.outputStream())
+        return response.newBuilder().body(out.readByteString().toResponseBody("image/jpeg".toMediaType())).build()
     }
 
     /**
@@ -427,6 +471,8 @@ class TestSource(
     )
 
     companion object {
+        private const val PIECES = 4
+        private const val JPEG_QUALITY = 90
         const val ANDROID_QUERY = "android:"
         const val PREF_BASE_URL = "base_url"
         const val PREF_ADULT = "show_adult"

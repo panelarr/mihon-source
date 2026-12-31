@@ -85,14 +85,19 @@ sourceSets.main {
     resources.srcDir(buildInfo.map { layout.buildDirectory.dir("generated/build-info").get() })
 }
 
-// Checks thousands of series again and again and prints what the service's process takes:
+// Tools that run the built service as its own process and measure it (see CONTRIBUTING.md):
 //   ./gradlew :service:memoryCheck --args="12 3000"
-tasks.register<JavaExec>("memoryCheck") {
+//   ./gradlew :service:pageCheck --args="6 6"
+fun measuringTool(
+    name: String,
+    main: String,
+    what: String,
+) = tasks.register<JavaExec>(name) {
     group = "panelarr"
-    description = "Measures the service's memory over repeated chapter checks."
+    description = what
     dependsOn(testExtensions, "installDist")
     classpath = sourceSets["test"].runtimeClasspath
-    mainClass = "panelarr.mihonsource.fixtures.MemoryCheck"
+    mainClass = main
     val jars = files(testExtensions)
     val installed = layout.buildDirectory.file("install/mihon-source/bin/mihon-source")
     jvmArgumentProviders +=
@@ -101,6 +106,9 @@ tasks.register<JavaExec>("memoryCheck") {
         }
     systemProperty("memory.dockerfile", rootProject.file("Dockerfile").path)
 }
+
+measuringTool("memoryCheck", "panelarr.mihonsource.fixtures.MemoryCheck", "Measures the service's memory over repeated chapter checks.")
+measuringTool("pageCheck", "panelarr.mihonsource.fixtures.PageCheck", "Asks for several cut-up pages at once and counts what fails.")
 
 // Writes the fixture extension store (the lib 1.6 test extension, signed with a test key)
 // to a directory, for end-to-end tests of other repos against this service:

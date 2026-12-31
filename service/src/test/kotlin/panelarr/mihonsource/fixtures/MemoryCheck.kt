@@ -2,17 +2,11 @@
 
 package panelarr.mihonsource.fixtures
 
-import com.google.protobuf.ByteString
-import com.linecorp.armeria.client.grpc.GrpcClients
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
-import panelarr.mihon.v1.MihonAdminServiceGrpcKt.MihonAdminServiceCoroutineStub
-import panelarr.mihon.v1.installExtensionRequest
 import panelarr.source.v1.SourcePluginServiceGrpcKt.SourcePluginServiceCoroutineStub
 import panelarr.source.v1.listSourcesRequest
-import java.net.ServerSocket
-import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.system.exitProcess
@@ -76,13 +70,13 @@ object ChapterSite {
  * again and again, and prints what the process takes after each check. Fails when it still
  * grows after the first few. See CONTRIBUTING.md.
  *
- * Environment: `MEMORY_LIMIT` stands in for the container's limit (default 1g), and
- * `MEMORY_JAVA_OPTS` replaces the image's options.
+ * The environment can change the limit and the options, see [BuiltService].
  */
 class MemoryCheck(
-    private val pid: Long,
-    private val base: String,
+    private val service: BuiltService,
 ) {
+    private val pid = service.process.pid()
+
     private class Sample(
         val resident: Long,
         val threads: Long,
@@ -95,17 +89,7 @@ class MemoryCheck(
         idleSeconds: Long,
     ): List<String> =
         runBlocking {
-            waitUntilReady()
-            val client = GrpcClients.builder(base).addHeader("authorization", "Bearer $TOKEN")
-            val admin = client.build(MihonAdminServiceCoroutineStub::class.java)
-            listOf(TestExtensions.lib14, TestExtensions.lib16).forEach { jar ->
-                admin.installExtension(
-                    installExtensionRequest {
-                        data = ByteString.copyFrom(Files.readAllBytes(jar))
-                        fileName = jar.fileName.toString()
-                    },
-                )
-            }
+            val client = service.install()
             val sources = client.build(SourcePluginServiceCoroutineStub::class.java)
             val check = ChapterCheck(sources, sources.listSources(listSourcesRequest { }).sourcesList)
             println("after    | seconds | resident MB | heap used MB | heap kept MB | threads | classes")
@@ -146,14 +130,6 @@ class MemoryCheck(
         allowed: Long,
     ): String? = "$what grew from $before to $after".takeIf { after - before > allowed }
 
-    private fun waitUntilReady() {
-        repeat(START_TRIES) {
-            if (runCatching { URI("$base/readyz").toURL().readText() }.isSuccess) return
-            Thread.sleep(START_PAUSE_MILLIS)
-        }
-        error("the service didn't start")
-    }
-
     private fun sample(
         name: String,
         seconds: Long,
@@ -193,12 +169,9 @@ class MemoryCheck(
             .toLong()
 
     companion object {
-        private const val TOKEN = "memory-check-token"
         private const val KB = 1024L
         private const val MILLIS = 1000L
         private const val NANOS = 1_000_000_000L
-        private const val START_TRIES = 600
-        private const val START_PAUSE_MILLIS = 100L
         private val HEAP = Regex("total (\\d+)K, used (\\d+)K")
 
         /** By this check the caches are full and the JVM has compiled what it will. */
@@ -213,38 +186,15 @@ class MemoryCheck(
         /** Arguments: checks (12), series per check (3000), seconds to wait at the end (0). */
         @JvmStatic
         fun main(args: Array<String>) {
-            val dockerfile = Files.readString(Path.of(System.getProperty("memory.dockerfile")))
-
-            fun fromImage(pattern: String) =
-                requireNotNull(Regex(pattern).find(dockerfile)) { "$pattern isn't in the Dockerfile" }.groupValues[1]
-            val data = Files.createTempDirectory("memory-check")
-            val port = ServerSocket(0).use { it.localPort }
             val problems =
                 FakeSite().use { site ->
                     site.override = { ChapterSite.respond(it).also { site.forget() } }
-                    val service = ProcessBuilder(System.getProperty("memory.service"))
-                    val options = System.getenv("MEMORY_JAVA_OPTS") ?: fromImage("JAVA_OPTS=\"([^\"]*)\"")
-                    val limit = System.getenv("MEMORY_LIMIT") ?: "1g"
-                    println("options: $options (limit $limit)")
-                    service.environment().apply {
-                        put("JAVA_HOME", System.getProperty("java.home"))
-                        put("MIHON_DATA_DIR", data.toString())
-                        put("MIHON_PORT", port.toString())
-                        put("MIHON_ADMIN_TOKEN", TOKEN)
-                        put("JAVA_OPTS", "-XX:MaxRAM=$limit $options -Dpanelarr.testext.baseUrl=${site.baseUrl}")
-                        putIfAbsent("MALLOC_ARENA_MAX", fromImage("MALLOC_ARENA_MAX=(\\d+)"))
-                    }
-                    val process = service.redirectErrorStream(true).redirectOutput(data.resolve("log").toFile()).start()
-                    try {
-                        MemoryCheck(process.pid(), "http://127.0.0.1:$port").run(
+                    BuiltService.start(site).use { service ->
+                        MemoryCheck(service).run(
                             args.getOrNull(0)?.toInt() ?: 12,
                             args.getOrNull(1)?.toInt() ?: 3000,
                             args.getOrNull(2)?.toLong() ?: 0,
                         )
-                    } finally {
-                        process.destroy()
-                        process.waitFor()
-                        data.toFile().deleteRecursively()
                     }
                 }
             problems.forEach { System.err.println("Still growing: $it") }

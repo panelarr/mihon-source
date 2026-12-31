@@ -40,6 +40,15 @@ Other Panelarr repos test against a real mihon-source and an extension store. `.
 
 It runs the built service with the Dockerfile's options as if in a 1 GB container, prints its memory after each check and fails when it still grows after the fourth. `MEMORY_LIMIT` (e.g. `768m`) and `MEMORY_JAVA_OPTS` try other settings.
 
+Pages that an extension puts back together take far more heap than anything else, when several come at once:
+
+```sh
+./gradlew :service:pageCheck --args="6 6"      # pages at once, rounds
+./gradlew :service:pageCheck --args="1 1 huge" # one small file of a 20,000 x 20,000 picture
+```
+
+It fails when a call failed or the service ended. The same environment variables apply; to count every failed call rather than stop at the first, leave `-XX:+ExitOnOutOfMemoryError` out of `MEMORY_JAVA_OPTS`. Results vary between runs, so repeat them.
+
 ## Changing the API
 
 The admin API protos in `proto/` are the source of truth for `panelarr.mihon.v1`. The source API (`panelarr.source.v1`) is shared by every Panelarr source plugin and lives in [source-api](https://github.com/panelarr/source-api). mihon-source pins a copy in `third_party/source-api/`: don't edit it (the build fails if you do). Change the protos in source-api, then pin the new version:
