@@ -9,10 +9,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import panelarr.mihonsource.compat.ImageException;
+import panelarr.mihonsource.compat.ImageWork;
 
 /**
  * Decodes JPEG, PNG, GIF (first frame), BMP and WebP into {@link Bitmap}s. As on Android,
- * data that can't be decoded gives null rather than an exception.
+ * data that can't be decoded gives null rather than an exception. A picture too large for the
+ * service's memory does throw: Android would run out of memory.
  */
 public class BitmapFactory {
     public BitmapFactory() {}
@@ -90,7 +93,9 @@ public class BitmapFactory {
         if (is == null) return null;
         byte[] data;
         try {
-            data = is.readAllBytes();
+            int most = ImageWork.largestFile();
+            data = is.readNBytes(most + 1);
+            if (data.length > most) ImageWork.refuseFile();
         } catch (IOException e) {
             return null;
         }
@@ -103,9 +108,10 @@ public class BitmapFactory {
     }
 
     public static Bitmap decodeFile(String pathName, Options opts) {
-        try {
-            byte[] data = Files.readAllBytes(Path.of(pathName));
-            return decodeByteArray(data, 0, data.length, opts);
+        try (InputStream in = Files.newInputStream(Path.of(pathName))) {
+            return decodeStream(in, null, opts);
+        } catch (ImageException e) {
+            throw e;
         } catch (IOException | RuntimeException e) {
             return null;
         }

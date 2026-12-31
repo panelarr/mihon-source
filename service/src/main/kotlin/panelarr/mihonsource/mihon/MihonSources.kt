@@ -2,6 +2,7 @@
 
 package panelarr.mihonsource.mihon
 
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.SMangaUpdate
@@ -11,11 +12,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.Request
 import okhttp3.Response
 import org.slf4j.event.Level
+import panelarr.mihonsource.compat.ImageJob
+import panelarr.mihonsource.compat.ImageWork
 import panelarr.mihonsource.compat.SourceCaller
 import panelarr.mihonsource.extension.ExtensionManager
 import panelarr.mihonsource.extension.ExtensionRecord
@@ -93,13 +97,19 @@ class MihonSources(
     ): T {
         val started = System.nanoTime()
         val answer = LastAnswer()
+        val images = ImageJob(source.id)
+        images.begin()
         // The answer the warning about a failed call was for.
         var warned: Refusal? = null
         try {
             // Marked as this source's work, so the WebViews and CookieManager it uses are the source's own.
             val result =
-                withContext(Dispatchers.IO + SourceCaller.element(source.id) + answer.element()) {
-                    withTimeout(callTimeout.toMillis()) { block(source) }
+                withContext(Dispatchers.IO + SourceCaller.element(source.id) + answer.element() + ImageWork(images).element()) {
+                    withTimeout(callTimeout.toMillis()) {
+                        val call = coroutineContext.job
+                        images.isCancelled = { call.isCancelled }
+                        block(source)
+                    }
                 }
             metrics?.sourceCall(source.id, operation, OK, Duration.ofNanos(System.nanoTime() - started))
             return result
@@ -119,6 +129,10 @@ class MihonSources(
             metrics?.sourceCall(source.id, operation, SourceErrors.outcome(status), Duration.ofNanos(System.nanoTime() - started))
             throw status
         } finally {
+            // A request that outlives the call keeps the job, which mustn't keep the call.
+            val cancelled = images.isCancelled()
+            images.isCancelled = { cancelled }
+            images.end()
             // However the call ended: what it got over, or didn't fail on, is still worth a note.
             val told = warned?.let { it.host to it.status }
             answer
@@ -301,13 +315,8 @@ class MihonSources(
                         .url(url)
                         .headers(http.headers)
                         .build()
-                val response = http.client.newCall(request).execute()
-                if (!response.isSuccessful) {
-                    response.close()
-                    throw eu.kanade.tachiyomi.network
-                        .HttpException(response.code)
-                }
-                response
+                // Not on this thread: a page may wait there for memory, and cancelling has to reach it.
+                http.client.newCall(request).awaitSuccess()
             } else {
                 val page =
                     eu.kanade.tachiyomi.source.model

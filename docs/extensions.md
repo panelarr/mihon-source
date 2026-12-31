@@ -73,5 +73,5 @@ Not supported yet: JavaScript interface methods can't return values to the page 
 ## Limits
 
 - **JavaScript:** QuickJS and Duktape are emulated on GraalJS, started on first use. Scripts get no host access and a 30-second limit per evaluation.
-- **Images:** WebP is decoded but not encoded. Extensions that re-encode images as WebP get JPEG or PNG instead.
+- **Images:** WebP is decoded but not encoded. Extensions that re-encode images as WebP get JPEG or PNG instead. How much memory pictures may take at once is [limited](deployment.md#memory).
 - **Untrusted code:** extensions run inside the service's JVM. Their classloader hides the service's own classes, but it's not a sandbox. Install only extensions you trust, verify fingerprints, and run the service in its own hardened container ([deployment](deployment.md)).

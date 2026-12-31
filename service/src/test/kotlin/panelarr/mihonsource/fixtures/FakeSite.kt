@@ -7,7 +7,12 @@ import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import okio.Buffer
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
+import javax.net.ServerSocketFactory
 
 /**
  * The website the test extensions read: a JSON API for the lib 1.6 extension and HTML
@@ -31,10 +36,19 @@ class FakeSite : AutoCloseable {
                     return override(request) ?: respond(request)
                 }
             }
+        server.serverSocketFactory = PromptSockets
         server.start()
     }
 
     fun requestsTo(path: String): List<RecordedRequest> = requests.filter { it.url.encodedPath == path }
+
+    /** Drops what was recorded, so a site asked very often doesn't fill the memory. */
+    fun forget() {
+        requests.clear()
+        while (server.takeRequest(0, TimeUnit.SECONDS) != null) {
+            // The server keeps its own list, for tests that wait for requests.
+        }
+    }
 
     private fun respond(request: RecordedRequest): MockResponse {
         val url = request.url
@@ -154,6 +168,27 @@ class FakeSite : AutoCloseable {
 
     override fun close() {
         server.close()
+    }
+
+    /** Without this, answers wait about 40 ms for the client's acknowledgement of their headers. */
+    private object PromptSockets : ServerSocketFactory() {
+        override fun createServerSocket(): ServerSocket =
+            object : ServerSocket() {
+                override fun accept(): Socket = super.accept().apply { tcpNoDelay = true }
+            }
+
+        override fun createServerSocket(port: Int): ServerSocket = throw UnsupportedOperationException()
+
+        override fun createServerSocket(
+            port: Int,
+            backlog: Int,
+        ): ServerSocket = throw UnsupportedOperationException()
+
+        override fun createServerSocket(
+            port: Int,
+            backlog: Int,
+            ifAddress: InetAddress?,
+        ): ServerSocket = throw UnsupportedOperationException()
     }
 
     companion object {

@@ -21,6 +21,8 @@ import javax.imageio.spi.ImageReaderSpi;
 import javax.imageio.stream.ImageInputStream;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
+import panelarr.mihonsource.compat.ImageException;
+import panelarr.mihonsource.compat.ImageWork;
 
 /**
  * Decoding and encoding for the graphics shims, on ImageIO. JPEG, PNG, GIF and BMP use the
@@ -83,8 +85,17 @@ final class ImageCodec {
         }
     }
 
-    /** Decodes the first frame as ARGB, or returns null when the data can't be decoded. */
+    /**
+     * Decodes the first frame as ARGB, or returns null when the data can't be decoded. The size in
+     * the header decides beforehand whether there is, or will be, memory for it.
+     */
     static Decoded decode(byte[] data, int offset, int length, int sampleSize) {
+        Decoded decoded = read(data, offset, length, sampleSize);
+        if (decoded == null) ImageWork.unreadable();
+        return decoded;
+    }
+
+    private static Decoded read(byte[] data, int offset, int length, int sampleSize) {
         try (ImageInputStream in = stream(data, offset, length)) {
             ImageReader reader = reader(data, offset, length, in);
             if (reader == null) return null;
@@ -92,11 +103,19 @@ final class ImageCodec {
                 reader.setInput(in, true, true);
                 ImageReadParam param = reader.getDefaultReadParam();
                 if (sampleSize > 1) param.setSourceSubsampling(sampleSize, sampleSize, 0, 0);
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+                int sample = Math.max(1, sampleSize);
+                // The WebP reader decodes every pixel, also when only some are wanted.
+                long extra = sample > 1 && isWebP(data, offset, length) ? 4L * width * height : 0;
+                ImageWork.decoding(Math.ceilDiv(width, sample), Math.ceilDiv(height, sample), length, extra);
                 BufferedImage image = reader.read(0, param);
                 return new Decoded(toArgb(image), mimeType(reader));
             } finally {
                 reader.dispose();
             }
+        } catch (ImageException e) {
+            throw e;
         } catch (IOException | RuntimeException e) {
             return null;
         }

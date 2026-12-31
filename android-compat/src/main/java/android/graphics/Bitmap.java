@@ -10,6 +10,7 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Arrays;
+import panelarr.mihonsource.compat.ImageWork;
 
 /**
  * A bitmap backed by an ARGB {@link BufferedImage}. Every {@link Config} is stored as 32-bit
@@ -56,6 +57,12 @@ public final class Bitmap implements android.os.Parcelable {
         return image;
     }
 
+    /** Every bitmap's pixels are allocated here, once there is memory for them. */
+    private static BufferedImage argb(int width, int height) {
+        ImageWork.creating(width, height);
+        return new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+    }
+
     // --- factories ---------------------------------------------------------------------------
 
     public static Bitmap createBitmap(int width, int height, Config config) {
@@ -64,7 +71,7 @@ public final class Bitmap implements android.os.Parcelable {
 
     public static Bitmap createBitmap(int width, int height, Config config, boolean hasAlpha) {
         if (width <= 0 || height <= 0) throw new IllegalArgumentException("width and height must be > 0");
-        Bitmap bitmap = new Bitmap(new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB), config, true);
+        Bitmap bitmap = new Bitmap(argb(width, height), config, true);
         bitmap.hasAlpha = hasAlpha;
         if (!hasAlpha) bitmap.eraseColor(Color.BLACK);
         return bitmap;
@@ -91,7 +98,7 @@ public final class Bitmap implements android.os.Parcelable {
         if (y + height > source.getHeight()) throw new IllegalArgumentException("y + height must be <= bitmap.height()");
         BufferedImage src = source.readImage("createBitmap()");
         if (m == null || m.isIdentity()) {
-            BufferedImage copy = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+            BufferedImage copy = argb(width, height);
             int[] row = new int[width];
             for (int r = 0; r < height; r++) {
                 src.getRGB(x, y + r, width, 1, row, 0, width);
@@ -103,7 +110,7 @@ public final class Bitmap implements android.os.Parcelable {
         m.mapRect(bounds);
         int w = Math.max(1, Math.round(bounds.width()));
         int h = Math.max(1, Math.round(bounds.height()));
-        BufferedImage out = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
+        BufferedImage out = argb(w, h);
         Graphics2D g = out.createGraphics();
         g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, filter
             ? RenderingHints.VALUE_INTERPOLATION_BILINEAR : RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
@@ -128,7 +135,7 @@ public final class Bitmap implements android.os.Parcelable {
     public static Bitmap createScaledBitmap(Bitmap src, int dstWidth, int dstHeight, boolean filter) {
         if (dstWidth <= 0 || dstHeight <= 0) throw new IllegalArgumentException("width and height must be > 0");
         if (dstWidth == src.getWidth() && dstHeight == src.getHeight()) return src;
-        BufferedImage out = new BufferedImage(dstWidth, dstHeight, BufferedImage.TYPE_INT_ARGB);
+        BufferedImage out = argb(dstWidth, dstHeight);
         Graphics2D g = out.createGraphics();
         g.setComposite(AlphaComposite.Src);
         g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, filter

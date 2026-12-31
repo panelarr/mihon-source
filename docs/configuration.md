@@ -6,6 +6,7 @@ mihon-source reads a few environment variables at start. Each one can also be gi
 |---|---|---|
 | `MIHON_DATA_DIR` | `/data` | Where all state is kept. `make run` uses `./data` in the repository. |
 | `MIHON_TMP_DIR` | *(image: `/tmp`, or `$MIHON_DATA_DIR/tmp` when `/tmp` is noexec)* | The container image's temporary directory (`java.io.tmpdir`). It must allow running code: extensions load a native zstd decoder from it. See [deployment](deployment.md#why-tmp-needs-exec). Outside the image, set `-Djava.io.tmpdir` in `JAVA_OPTS` instead. |
+| `JAVA_OPTS` | *(image: heap and collector settings for a small container)* | JVM options. Setting it replaces the image's own, see [Memory](deployment.md#memory). |
 | `MIHON_HOST` | `0.0.0.0` | Address to listen on. |
 | `MIHON_PORT` | `8902` | Port for everything: gRPC, HTTP/JSON, OpenAPI and the admin UI. |
 | `MIHON_ADMIN_TOKEN` | *(generated)* | The admin token. When unset, a token is generated on first start, printed once to standard output and stored only as a hash. Setting it overrides the stored one. |
@@ -38,7 +39,7 @@ Network settings are managed in the admin UI (Integrations) or with `MihonIntegr
 2. A **network profile** uses at most one solver, plus an optional proxy, user agent, headers, rate limit, concurrency limit, timeouts and cookie jar.
 3. A profile applies to the sources **assigned** to it, or, as the **default profile**, to every source without an assignment.
 
-A profile's connect, read and call timeouts replace those of the source's client, which default to 30 seconds to connect, 30 seconds per read and 2 minutes for a whole request; the read timeout applies to writes too. A profile's call timeout also replaces a longer one an extension sets, so a short value can break extensions that need more time. The call timeout covers the whole request, a challenge solve and the reading of the body included; so does a wait for the rate or concurrency limit. A call that times out or is cancelled while it waits for a limit stops waiting and uses up none of it. mihon-source also limits a whole source operation to 2 minutes.
+A profile's connect, read and call timeouts replace those of the source's client, which default to 30 seconds to connect, 30 seconds per read and 2 minutes for a whole request; the read timeout applies to writes too. A profile's call timeout also replaces a longer one an extension sets, so a short value can break extensions that need more time. The call timeout covers the whole request, a challenge solve and the reading of the body included; so does a wait for the rate or concurrency limit, but not one for [memory to work on a page](deployment.md#memory). A call that times out or is cancelled while it waits for a limit stops waiting and uses up none of it. mihon-source also limits a whole source operation to 2 minutes.
 
 Each source uses, in order: a profile pushed by a host (`SetNetworkProfile`), its assigned profile, the default profile, or a direct connection with no solver.
 

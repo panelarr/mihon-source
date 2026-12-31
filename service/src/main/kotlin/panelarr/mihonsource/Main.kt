@@ -23,6 +23,8 @@ import panelarr.mihonsource.auth.Authenticator
 import panelarr.mihonsource.auth.ClientRegistry
 import panelarr.mihonsource.auth.Scopes
 import panelarr.mihonsource.compat.AndroidHost
+import panelarr.mihonsource.compat.ImageMemory
+import panelarr.mihonsource.compat.ImageWork
 import panelarr.mihonsource.compat.WebCookieStores
 import panelarr.mihonsource.compat.WebViewRefusals
 import panelarr.mihonsource.config.AppConfig
@@ -136,6 +138,7 @@ class Application(
         val resolver = ProfileResolver(integrations, secrets)
         networks = SourceNetworks(resolver, dataDir.resolve("cookies"), SolverClient(Downloader.defaultClient(), metrics))
         integrations.addListener(networks::configurationChanged)
+        ImageWork.memory = ImageMemory.forHeap(Runtime.getRuntime().maxMemory(), config.cacheMaxBytes)
         MihonHost.install(dataDir, networks)
         val sourceSettings =
             WebViewSources { id ->
