@@ -262,7 +262,7 @@ class SourceNetwork(
         val response = chain.proceed(request)
         val host = request.url.host
         val profile = profile()
-        val solver = solverFor(response, host, profile)
+        val solver = solverFor(call, response, host, profile)
         if (solver == null) {
             LastAnswer.note(call, response, LastAnswer.Way.DIRECT)
             return response
@@ -402,31 +402,36 @@ class SourceNetwork(
      * Fails when it is one but the source's profile has no solver.
      */
     private fun solverFor(
+        call: Call,
         response: Response,
         host: String,
         profile: EffectiveProfile,
     ): SolverSettings? {
         if (!Challenges.isCandidate(response)) return null
         if (!Challenges.isChallenge(response)) {
-            // Logged so a blocked source can be diagnosed: was it a challenge we didn't recognize?
-            log.info(
-                "HTTP {} from {} (Server: {}, Content-Type: {}, solver's user agent in use: {}) doesn't look like a challenge; not solving",
-                response.code,
-                host,
-                response.header("Server") ?: "none",
-                response.header("Content-Type") ?: "none",
-                clearances.agentFor(host) != null,
-            )
+            // Kept so a blocked source can be diagnosed: was it a challenge we didn't recognize?
+            val solverAgent = clearances.agentFor(host) != null
+            val remark = "not recognized as a challenge, solver's user agent in use: $solverAgent"
+            // A source call logs it when it ends; nothing else reports other requests.
+            if (!LastAnswer.remark(call, response, remark)) {
+                log.info(
+                    "HTTP {} from {} (Server: {}, Content-Type: {}, solver's user agent in use: {}) " +
+                        "doesn't look like a challenge; not solving",
+                    response.code,
+                    host,
+                    response.header("Server") ?: "none",
+                    response.header("Content-Type") ?: "none",
+                    solverAgent,
+                )
+            }
             return null
         }
         return profile.solver ?: run {
             response.close()
-            log.info(
-                "Challenge from {} for source {}, but its network profile ({}) has no solver",
-                host,
-                sourceId() ?: "?",
-                profile.profileId ?: "none",
-            )
+            val id = profile.profileId ?: "none"
+            if (!LastAnswer.remark(call, response, "a challenge, but the network profile ($id) has no solver")) {
+                log.info("Challenge from {} for source {}, but its network profile ({}) has no solver", host, sourceId() ?: "?", id)
+            }
             throw ChallengeException(
                 "$host answered with an anti-bot challenge; add a solver to a network profile and assign it to this source " +
                     "(or make it the default profile)",

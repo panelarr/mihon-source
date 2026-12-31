@@ -15,11 +15,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.Request
 import okhttp3.Response
+import org.slf4j.event.Level
 import panelarr.mihonsource.compat.SourceCaller
 import panelarr.mihonsource.extension.ExtensionManager
 import panelarr.mihonsource.extension.ExtensionRecord
 import panelarr.mihonsource.metrics.Metrics
 import panelarr.mihonsource.network.LastAnswer
+import panelarr.mihonsource.network.Refusal
 import panelarr.source.v1.ContentRating
 import panelarr.source.v1.SourceCapability
 import panelarr.source.v1.SourceHealthStatus
@@ -66,6 +68,8 @@ class MihonSources(
     @Volatile
     var checksEnabled: (Long) -> Boolean = { true }
 
+    private val refusals = RefusalLog()
+
     /** One [mangaUpdate] at a time per source and title key. */
     internal val titleCalls = KeyedMutex<Pair<Long, String>>()
 
@@ -89,6 +93,8 @@ class MihonSources(
     ): T {
         val started = System.nanoTime()
         val answer = LastAnswer()
+        // The answer the warning about a failed call was for.
+        var warned: Refusal? = null
         try {
             // Marked as this source's work, so the WebViews and CookieManager it uses are the source's own.
             val result =
@@ -107,10 +113,35 @@ class MihonSources(
             val extension = "${source.extension.pkgName}:${source.extension.versionCode}"
             val status =
                 webViewFailure(source.id, started, e, extension)
-                    ?: SourceErrors.toStatus(e, source.id, answer.kind, answer.status, extension)
+                    ?: SourceErrors.toStatus(e, source.id, answer.kind, answer.status, extension) { answer.refusal(it)?.retryAfterSeconds }
+            // A call that never reached the source wasn't failed by any answer.
+            if (!SourceErrors.isTitleBusy(status)) warned = warn(source.id, operation, e, answer)
             metrics?.sourceCall(source.id, operation, SourceErrors.outcome(status), Duration.ofNanos(System.nanoTime() - started))
             throw status
+        } finally {
+            // However the call ended: what it got over, or didn't fail on, is still worth a note.
+            val told = warned?.let { it.host to it.status }
+            answer
+                .end()
+                .filterNot { it.host to it.status == told }
+                .forEach { refusals.report(source.id, operation, it, Level.INFO) }
         }
+    }
+
+    /** Logs the refusal a call failed on, if it did, and returns the answer when that was seen. */
+    private fun warn(
+        sourceId: Long,
+        operation: String,
+        error: Throwable,
+        answer: LastAnswer,
+    ): Refusal? {
+        val refusal = SourceErrors.refusal(error, answer)
+        if (refusal != null) {
+            refusals.report(sourceId, operation, refusal)
+        } else {
+            SourceErrors.siteAnswer(error)?.let { refusals.unseen(sourceId, operation, it) }
+        }
+        return refusal
     }
 
     /**
@@ -159,7 +190,7 @@ class MihonSources(
         extension: String,
     ): StatusException? {
         // A call that never reached the source has no WebView to blame either.
-        if (SourceErrors.siteAnswered(error) || (error is StatusException && SourceErrors.isTitleBusy(error))) return null
+        if (SourceErrors.siteAnswer(error) != null || (error is StatusException && SourceErrors.isTitleBusy(error))) return null
         webViewOutage(sourceId, started)?.let {
             return if (browser.changedSince(started)) SourceErrors.webViewChanged() else SourceErrors.webViewUnavailable(it)
         }

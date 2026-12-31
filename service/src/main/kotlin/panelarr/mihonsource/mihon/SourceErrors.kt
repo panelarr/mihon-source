@@ -19,6 +19,7 @@ import org.slf4j.LoggerFactory
 import org.slf4j.event.Level
 import panelarr.mihonsource.network.ChallengeException
 import panelarr.mihonsource.network.LastAnswer
+import panelarr.mihonsource.network.Refusal
 import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -60,6 +61,8 @@ object SourceErrors {
         arrived: Int? = answer?.status,
         /** The extension the source is from, and which version of it. */
         extension: String = "",
+        /** How long a site asked to wait when it last answered the call with a status, if it did. */
+        retryAfter: (Int) -> Long? = { null },
     ): StatusException {
         if (error is StatusException) return error
         if (error is CancellationException && error !is TimeoutCancellationException) throw error
@@ -76,7 +79,7 @@ object SourceErrors {
             }
 
             cause is HttpException -> {
-                http(cause.code)
+                http(cause.code, retryAfter)
             }
 
             cause is UnsupportedOperationException || cause is NotImplementedError -> {
@@ -91,7 +94,7 @@ object SourceErrors {
             // answer that couldn't be read, not the caller's request.
             UnreadableAnswer.cause(error) != null -> {
                 log.warn("Source {} sent an answer that couldn't be read ({})", sourceId, UnreadableAnswer.describe(error, answer))
-                unreadableStatus(answer)
+                unreadableStatus(answer, retryAfter)
             }
 
             cause is IllegalArgumentException -> {
@@ -130,10 +133,13 @@ object SourceErrors {
     }
 
     /** An error or a stand-in the extension took for the answer is told as what it was. */
-    private fun unreadableStatus(answer: LastAnswer.Kind?): StatusException =
+    private fun unreadableStatus(
+        answer: LastAnswer.Kind?,
+        retryAfter: (Int) -> Long?,
+    ): StatusException =
         when {
             answer != null && answer.status >= FIRST_ERROR -> {
-                http(answer.status)
+                http(answer.status, retryAfter)
             }
 
             answer?.way == LastAnswer.Way.SOLVER_COPY -> {
@@ -149,7 +155,10 @@ object SourceErrors {
             }
         }
 
-    private fun http(code: Int): StatusException =
+    private fun http(
+        code: Int,
+        retryAfter: (Int) -> Long?,
+    ): StatusException =
         when (code) {
             HTTP_NOT_FOUND, HTTP_GONE -> {
                 status(Code.NOT_FOUND, "NOT_FOUND", "the source answered HTTP $code")
@@ -160,7 +169,7 @@ object SourceErrors {
                     Code.RESOURCE_EXHAUSTED,
                     "RATE_LIMITED",
                     "the source is rate limiting (HTTP 429)",
-                    DEFAULT_RETRY_SECONDS,
+                    retryAfter(code) ?: DEFAULT_RETRY_SECONDS,
                 )
             }
 
@@ -220,8 +229,27 @@ object SourceErrors {
             metadata = mapOf(DETAIL to WEBVIEW_UNAVAILABLE),
         )
 
-    /** Whether [error] is the site's own answer (an HTTP error or a challenge), which no browser outage explains. */
-    fun siteAnswered(error: Throwable): Boolean = rootCause(error).let { it is HttpException || it is ChallengeException }
+    /**
+     * The site's error answer behind a failed call, or null when the call didn't fail on one.
+     * The status an extension reports counts first, else that of the last answer that arrived.
+     */
+    fun refusal(
+        error: Throwable,
+        answer: LastAnswer,
+    ): Refusal? {
+        val cause = rootCause(error)
+        if (cause is HttpException) return answer.refusal(cause.code)
+        val last = answer.status?.let(answer::refusal)
+        if (cause !is ChallengeException) return last
+        val challenge = last ?: answer.refusal(HTTP_FORBIDDEN) ?: answer.refusal(HTTP_UNAVAILABLE)
+        return challenge?.let { it.copy(remark = it.remark ?: "a challenge that wasn't passed") }
+    }
+
+    /**
+     * The site's own answer (an [HttpException] or a [ChallengeException]) that [error] comes
+     * from, or null. No browser outage explains such a failure.
+     */
+    fun siteAnswer(error: Throwable): Throwable? = rootCause(error).takeIf { it is HttpException || it is ChallengeException }
 
     /** Whether [error] is the network failing on the way to the site, or dropping the connection. */
     fun transportFailed(error: Throwable): Boolean = callTimedOut(error) || isNetworkFailure(rootCause(error))
@@ -339,5 +367,6 @@ object SourceErrors {
     private const val HTTP_GONE = 410
     private const val HTTP_TOO_EARLY = 425
     private const val HTTP_TOO_MANY = 429
+    private const val HTTP_UNAVAILABLE = 503
     private val SERVER_ERRORS = 500..599
 }
