@@ -66,6 +66,8 @@ class MihonSources(
     @Volatile
     var checksEnabled: (Long) -> Boolean = { true }
 
+    private val refusals = RefusalLog()
+
     /** One [mangaUpdate] at a time per source and title key. */
     internal val titleCalls = KeyedMutex<Pair<Long, String>>()
 
@@ -107,7 +109,11 @@ class MihonSources(
             val extension = "${source.extension.pkgName}:${source.extension.versionCode}"
             val status =
                 webViewFailure(source.id, started, e, extension)
-                    ?: SourceErrors.toStatus(e, source.id, answer.kind, answer.status, extension)
+                    ?: SourceErrors.toStatus(e, source.id, answer.kind, answer.status, extension) { answer.refusal(it)?.retryAfterSeconds }
+            // A call that never reached the source wasn't failed by any answer.
+            if (!SourceErrors.isTitleBusy(status)) {
+                SourceErrors.refusal(e, answer)?.let { refusals.report(source.id, operation, it) }
+            }
             metrics?.sourceCall(source.id, operation, SourceErrors.outcome(status), Duration.ofNanos(System.nanoTime() - started))
             throw status
         }

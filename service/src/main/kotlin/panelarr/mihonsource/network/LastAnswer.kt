@@ -10,10 +10,12 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Response
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * What kind of answer the extension's code got last during one call into a source, so an answer
- * that couldn't be read can be described. Never holds anything of the answer itself or its URL.
+ * that couldn't be read can be described, and the sites' error answers, so a refusal can be
+ * logged. Holds nothing of an answer's body or URL beyond what a [Refusal] may.
  *
  * Extensions run requests on threads of OkHttp's own, but create them on the call's, which is
  * where [listeners] ties a request to the call.
@@ -49,6 +51,20 @@ class LastAnswer {
     var status: Int? = null
         private set
 
+    private val refusals = ConcurrentHashMap<Int, Refusal>()
+    private val remarks = ConcurrentHashMap<Int, String>()
+
+    /** The last error answer with [status] that arrived during the call, or null. */
+    fun refusal(status: Int): Refusal? = refusals[status]?.copy(remark = remarks[status])
+
+    private fun arrived(response: Response) {
+        status = response.code
+        Refusal.of(response)?.let {
+            refusals[it.status] = it
+            remarks.remove(it.status)
+        }
+    }
+
     /** Makes requests created in a coroutine with this element report to this. */
     fun element(): ThreadContextElement<LastAnswer?> = current.asContextElement(this)
 
@@ -74,8 +90,24 @@ class LastAnswer {
             val type = response.header("Content-Type")?.toMediaTypeOrNull()?.let { "${it.type}/${it.subtype}" }
             requests[call]?.let {
                 it.kind = Kind(response.code, type, way)
-                it.status = response.code
+                // The solver's copy never arrived from the site, and an extension's own event
+                // listener may have replaced ours.
+                if (way == Way.SOLVER_COPY || it.refusals[response.code] == null) it.arrived(response) else it.status = response.code
             }
+        }
+
+        /**
+         * Says what the networking made of the [status] answer of [call]. False when the call isn't
+         * one of a source call's, so nothing will report it.
+         */
+        fun remark(
+            call: Call,
+            status: Int,
+            text: String,
+        ): Boolean {
+            val answer = requests[call] ?: return false
+            answer.remarks[status] = text
+            return true
         }
     }
 
@@ -86,7 +118,7 @@ class LastAnswer {
             call: Call,
             response: Response,
         ) {
-            answer.status = response.code
+            answer.arrived(response)
         }
     }
 }
