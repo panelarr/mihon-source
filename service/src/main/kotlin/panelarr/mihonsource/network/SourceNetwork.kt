@@ -15,6 +15,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okio.AsyncTimeout
+import panelarr.mihonsource.compat.ImageWork
 import panelarr.mihonsource.compat.SourceCaller
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -25,6 +26,7 @@ import java.net.URI
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -118,8 +120,10 @@ class SourceNetwork(
             .socketFactory(Socks5.SocketFactory { profile().proxy })
             .dns(Socks5.ProxyDns { profile().proxy })
             .cookieJar(cookieJar)
-            .eventListenerFactory(LastAnswer.listeners)
-            .addInterceptor(SourceCallerInterceptor())
+            .eventListenerFactory { call ->
+                ImageCalls.created(call)
+                LastAnswer.listeners.create(call)
+            }.addInterceptor(SourceCallerInterceptor())
             .addInterceptor(UncaughtExceptionInterceptor())
             .addInterceptor(TimeoutInterceptor())
             .addInterceptor(UserAgentInterceptor())
@@ -131,14 +135,16 @@ class SourceNetwork(
     /**
      * Marks the request's thread as working for this source while the request runs, so an
      * extension interceptor that opens a WebView or uses `CookieManager` acts for this source,
-     * also on OkHttp's own threads (async calls).
+     * also on OkHttp's own threads (async calls). The same goes for the memory its pictures take.
      */
     private inner class SourceCallerInterceptor : Interceptor {
         override fun intercept(chain: Interceptor.Chain): Response =
             // Cookies this exchange stores after a clear are the cleared login's, and are refused.
             CookieClears.during {
                 val id = sourceId()
-                if (id == null) chain.proceed(chain.request()) else SourceCaller.with(id) { chain.proceed(chain.request()) }
+                ImageCalls.during(chain.call(), id) {
+                    if (id == null) chain.proceed(chain.request()) else SourceCaller.with(id) { chain.proceed(chain.request()) }
+                }
             }
     }
 
@@ -152,7 +158,7 @@ class SourceNetwork(
             } catch (
                 @Suppress("TooGenericExceptionCaught") e: Exception,
             ) {
-                throw IOException(e)
+                throw IOException(ImageCalls.explain(e))
             }
     }
 
@@ -225,13 +231,17 @@ class SourceNetwork(
         val gone = chain.call()::isCanceled
         val permits = concurrencyFor(profile.concurrency)
         if (permits?.acquire(gone) == false) throw IOException("Canceled")
+        val given = AtomicBoolean()
+        val giveBack = { if (given.compareAndSet(false, true)) permits?.release() }
+        // By then the site has answered: others may ask it meanwhile.
+        ImageWork.current()?.beforeWaiting(giveBack)
         try {
             profile.rateLimit?.let { limit ->
                 if (!limiterFor(limit, chain.request().url.host).acquire(gone)) throw IOException("Canceled")
             }
             return chain.proceed(chain.request())
         } finally {
-            permits?.release()
+            giveBack()
         }
     }
 

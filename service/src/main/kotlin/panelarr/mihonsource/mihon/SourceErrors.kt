@@ -17,6 +17,7 @@ import okhttp3.internal.http2.ConnectionShutdownException
 import okhttp3.internal.http2.StreamResetException
 import org.slf4j.LoggerFactory
 import org.slf4j.event.Level
+import panelarr.mihonsource.compat.ImageException
 import panelarr.mihonsource.network.ChallengeException
 import panelarr.mihonsource.network.LastAnswer
 import panelarr.mihonsource.network.Refusal
@@ -35,6 +36,7 @@ import javax.net.ssl.SSLException
  * is one of the contract's (CLOUDFLARE_CHALLENGE, RATE_LIMITED, SOURCE_DOWN, NOT_FOUND,
  * LOGIN_REQUIRED, UNSUPPORTED).
  */
+@Suppress("TooManyFunctions")
 object SourceErrors {
     const val DOMAIN = "source.panelarr"
 
@@ -74,6 +76,10 @@ object SourceErrors {
                 status(Code.UNAVAILABLE, "SOURCE_DOWN", "the source timed out")
             }
 
+            cause is ImageException -> {
+                image(cause, sourceId)
+            }
+
             cause is ChallengeException -> {
                 status(Code.UNAVAILABLE, "CLOUDFLARE_CHALLENGE", cause.message ?: "blocked by a challenge")
             }
@@ -105,6 +111,24 @@ object SourceErrors {
                 log.warn("Source {} failed", sourceId, error)
                 status(Code.INTERNAL, null, "the source failed: ${cause.javaClass.simpleName}: ${cause.message}")
             }
+        }
+    }
+
+    /** A picture the extension works on: too large for good, in line for too long, or damaged. */
+    private fun image(
+        error: ImageException,
+        sourceId: Long,
+    ): StatusException {
+        log.warn("Source {} couldn't work on a picture: {}", sourceId, error.message)
+        return when (error.kind) {
+            ImageException.Kind.TOO_LARGE -> unsupported(error.message.orEmpty())
+
+            ImageException.Kind.UNREADABLE -> status(Code.UNAVAILABLE, "SOURCE_DOWN", error.message.orEmpty())
+
+            ImageException.Kind.TIMED_OUT -> status(Code.UNAVAILABLE, "SOURCE_DOWN", "the source timed out")
+
+            // Like a busy title: it says nothing about the source.
+            ImageException.Kind.BUSY, ImageException.Kind.CANCELLED -> status(Code.ABORTED, null, error.message.orEmpty())
         }
     }
 
@@ -278,11 +302,11 @@ object SourceErrors {
      */
     fun titleBusy(): StatusException = status(Code.ABORTED, null, "another call for this title is still running")
 
-    /** Whether [status] is [titleBusy]. */
+    /** Whether [status] is [titleBusy], or a page that waited too long for memory. */
     fun isTitleBusy(status: StatusException): Boolean = status.status.code == Status.Code.ABORTED
 
     /**
-     * Whether [error] already says what's wrong with the request: a status of our own, something
+     * Whether [error] already says what's wrong with the request: a status of our own, a picture, something
      * the service doesn't have, or a rejected argument. Only a plain IllegalArgumentException counts, as its subclasses are
      * mostly parse failures, of a page or of what a WebView didn't give. Nor does an
      * [UnreadableAnswer] answer, for the same reason.
@@ -292,6 +316,7 @@ object SourceErrors {
         extension: String = "",
     ): Boolean =
         error is StatusException ||
+            rootCause(error) is ImageException ||
             MissingInService.find(error, extension) != null ||
             (rootCause(error).javaClass == IllegalArgumentException::class.java && UnreadableAnswer.cause(error) == null)
 
@@ -347,7 +372,7 @@ object SourceErrors {
     private fun rootCause(error: Throwable): Throwable {
         var current = error
         while (true) {
-            if (current is HttpException || current is ChallengeException) return current
+            if (current is HttpException || current is ChallengeException || current is ImageException) return current
             val next = current.cause ?: return current
             if (next === current) return current
             current = next

@@ -40,11 +40,12 @@ Other Panelarr repos test against a real mihon-source and an extension store. `.
 
 It runs the built service with the Dockerfile's options as if in a 1 GB container, prints its memory after each check and fails when it still grows after the fourth. `MEMORY_LIMIT` (e.g. `768m`) and `MEMORY_JAVA_OPTS` try other settings.
 
-Pages that an extension puts back together take far more heap than anything else, when several come at once:
+Pages that an extension puts back together take far more heap than anything else, so the service limits how many are worked on at once (`ImageMemory`). To check that the limit fits the heap:
 
 ```sh
-./gradlew :service:pageCheck --args="6 6"      # pages at once, rounds
-./gradlew :service:pageCheck --args="1 1 huge" # one small file of a 20,000 x 20,000 picture
+./gradlew :service:pageCheck --args="6 6"       # pages at once, rounds
+./gradlew :service:pageCheck --args="12 6 busy" # the same beside a check of other series
+./gradlew :service:pageCheck --args="1 1 huge"  # a small file of a 20,000 x 20,000 picture, which has to be refused
 ```
 
 It fails when a call failed or the service ended. The same environment variables apply; to count every failed call rather than stop at the first, leave `-XX:+ExitOnOutOfMemoryError` out of `MEMORY_JAVA_OPTS`. Results vary between runs, so repeat them.

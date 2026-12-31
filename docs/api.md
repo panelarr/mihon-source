@@ -185,7 +185,7 @@ curl -H "Authorization: Bearer $ADMIN" -X POST localhost:8902/v1/admin/job-runs/
 
 ## Errors
 
-Failures use gRPC status codes. Calls for one title of one source run one after another, as extensions may refuse to work on a title twice at once; a call whose time runs out while it waits its turn fails with `ABORTED` (HTTP 409) and no reason, and can be retried. When the source (not the request) is the problem, the status carries a `google.rpc.ErrorInfo` with domain `source.panelarr` and one of these reasons:
+Failures use gRPC status codes. Calls for one title of one source run one after another, as extensions may refuse to work on a title twice at once; a call whose time runs out while it waits its turn fails with `ABORTED` (HTTP 409) and no reason, and can be retried. So does a page the extension has to put back together that [waited too long for memory](deployment.md#memory). When the source (not the request) is the problem, the status carries a `google.rpc.ErrorInfo` with domain `source.panelarr` and one of these reasons:
 
 | Reason | Meaning | gRPC | HTTP |
 |---|---|---|---|
@@ -194,7 +194,7 @@ Failures use gRPC status codes. Calls for one title of one source run one after 
 | `SOURCE_DOWN` | The site is unreachable, timed out (also HTTP 408 and 425), failed (5xx) or sent an answer that couldn't be read, such as a web page where the extension expects JSON. If an unreadable answer keeps coming back, the site may have changed or the extension may be outdated; the service logs the source ID and the exception type, with the missing fields and their class, and the HTTP status and content type of the last answer and whether it came through the solver. When that answer was an HTTP error, or a solver's copy of a page, the reason is that error's or `CLOUDFLARE_CHALLENGE` instead | `UNAVAILABLE` | 503 |
 | `NOT_FOUND` | The source, series, chapter or page doesn't exist | `NOT_FOUND` | 404 |
 | `LOGIN_REQUIRED` | The site wants a login | `UNAUTHENTICATED` / `PERMISSION_DENIED` | 401 / 403 |
-| `UNSUPPORTED` | This call can't work as things are: the source doesn't support it, the site turned it down with another HTTP status (405, for example), it needs a WebView the service can't provide, or the extension [needs an Android class or method the service doesn't have](#what-the-service-doesnt-have). Don't retry | `UNIMPLEMENTED` | 501 |
+| `UNSUPPORTED` | This call can't work as things are: the source doesn't support it, the site turned it down with another HTTP status (405, for example), it needs a WebView the service can't provide, a page the extension works on is [too large for the service's memory](deployment.md#memory), or the extension [needs an Android class or method the service doesn't have](#what-the-service-doesnt-have). Don't retry | `UNIMPLEMENTED` | 501 |
 
 ### What the service doesn't have
 

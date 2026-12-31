@@ -7,6 +7,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import okio.Buffer
@@ -34,6 +35,7 @@ object PageCheck {
     private const val HEIGHT = 3000
     private const val HUGE_SIDE = 20_000
     private const val SERIES = 3000
+    private const val BUSY_SERIES = 600
     private const val KB = 1024
     private val CALL_TIMEOUT = Duration.ofSeconds(150)
     private const val WATCH_MILLIS = 20L
@@ -60,12 +62,16 @@ object PageCheck {
         format: String,
     ) = ByteArrayOutputStream().also { ImageIO.write(image, format, it) }.toByteArray()
 
-    /** Arguments: pages at once (6), rounds (6), and `huge` for one huge picture instead of a page. */
+    /**
+     * Arguments: pages at once (6), rounds (6), and one of `huge`, for a huge picture instead of a page, which
+     * has to be refused, or `busy`, for a check of [BUSY_SERIES] other series beside each round.
+     */
     @JvmStatic
     fun main(args: Array<String>) {
         val atOnce = args.getOrNull(0)?.toInt() ?: 6
         val rounds = args.getOrNull(1)?.toInt() ?: 6
-        val image = if (args.getOrNull(2) == "huge") hugePage() else page()
+        val mode = args.getOrNull(2)
+        val image = if (mode == "huge") hugePage() else page()
         val passed =
             FakeSite().use { site ->
                 site.override = { request ->
@@ -78,7 +84,7 @@ object PageCheck {
                     answer.also { site.forget() }
                 }
                 // Two processors, so that machines with many don't measure something else.
-                BuiltService.start(site, "-XX:ActiveProcessorCount=2").use { run(it, site.baseUrl, atOnce, rounds) }
+                BuiltService.start(site, "-XX:ActiveProcessorCount=2").use { run(it, site.baseUrl, atOnce, rounds, mode) }
             }
         exitProcess(if (passed) 0 else 1)
     }
@@ -88,21 +94,30 @@ object PageCheck {
         site: String,
         atOnce: Int,
         rounds: Int,
+        mode: String?,
     ): Boolean =
         runBlocking {
             val client = service.install().responseTimeout(CALL_TIMEOUT)
             val sources = client.build(SourcePluginServiceCoroutineStub::class.java)
             val list = sources.listSources(listSourcesRequest { }).sourcesList
-            ChapterCheck(sources, list).run((0 until SERIES).map { "title-$it" })
+            val check = ChapterCheck(sources, list)
+            check.run((0 until SERIES).map { "title-$it" })
             val source = list.first { "16" in it.name }
             var peak = 0L
             val watch = Thread { peak = peakResident(service.process) }.apply { start() }
             var calls = 0
             val failures = mutableListOf<String>()
             var round = 0
+            val started = System.nanoTime()
             while (round < rounds && service.process.isAlive) {
                 val results =
                     coroutineScope {
+                        if (mode == "busy") {
+                            launch {
+                                runCatching { check.run((0 until BUSY_SERIES).map { "busy-$round-$it" }) }
+                                    .onFailure { failures += "chapters: ${it.message}" }
+                            }
+                        }
                         (0 until atOnce)
                             .map { number ->
                                 async(Dispatchers.IO) {
@@ -123,14 +138,19 @@ object PageCheck {
                 results.mapNotNullTo(failures) { it.exceptionOrNull()?.message }
                 round++
             }
+            val seconds = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started)
             val ended = service.process.waitFor(END_SECONDS, TimeUnit.SECONDS)
             val exit = if (ended) "ended with ${service.process.exitValue()}" else "still running"
             if (!ended) service.process.destroy()
             watch.join()
-            println("failed ${failures.size} of $calls calls (${atOnce * rounds} planned), service $exit, peak resident ${peak / KB} MB")
+            println(
+                "failed ${failures.size} of $calls calls (${atOnce * rounds} planned), service $exit, " +
+                    "peak resident ${peak / KB} MB, $seconds s",
+            )
             failures.groupingBy { it.take(MESSAGE) }.eachCount().forEach { (why, count) -> println("  $count x $why") }
             Files.readAllLines(service.log).filter { "Terminating due to" in it }.forEach { println("  $it") }
-            failures.isEmpty() && !ended
+            val expected = if (mode == "huge") failures.count { "too large" in it } == calls else failures.isEmpty()
+            expected && !ended
         }
 
     /** The most resident memory in KB until the process is gone. */

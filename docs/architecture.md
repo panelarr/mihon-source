@@ -43,6 +43,8 @@ Extensions get their HTTP client from `network.client` on `HttpSource`. In Mihon
 
 The client's interceptors are named `UncaughtExceptionInterceptor`, `UserAgentInterceptor` and `CloudflareInterceptor` on purpose: some extensions look for those names. Solves for the same host through the same proxy are coalesced, and the solver is told about the source's proxy, because clearance cookies are tied to the client's IP address.
 
+The client also ties the picture work of an extension's interceptors to the call into the source that made the request (`ImageCalls`). `ImageJob` counts what the call's pictures need, from the size in their headers, and takes it from the shared `ImageMemory` at the first one, before anything is decoded. All requests of a call share one job, so they can't wait for each other, and it gives the memory back when the call and all its requests have ended, however they did. Work the service can't tie to a call, on an extension's own threads, is only checked for size. See [deployment](deployment.md#memory) for the numbers.
+
 A source's profile is, in order: one pushed by a host (`SetNetworkProfile`), the one assigned in the admin, the default profile, or a direct connection. All of it sits behind one `IntegrationsStore` interface, so configuration from a host can replace the local files later.
 
 ## Why these choices
