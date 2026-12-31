@@ -20,13 +20,23 @@ class FileCookieJar(
     private val now: () -> Long = System::currentTimeMillis,
 ) : CookieJar {
     private val store = JsonFile(file, ListSerializer(StoredCookie.serializer()), private = true)
-    private val cookies: MutableList<Cookie> =
-        store
-            .read()
-            .orEmpty()
-            .mapNotNull { it.toCookie() }
-            .filter { it.expiresAt > now() }
-            .toMutableList()
+    private val cookies: MutableList<Cookie>
+
+    /** The user agents the jar's clearance cookies are bound to. */
+    internal val agents = ClearanceAgents(this)
+
+    init {
+        val time = now()
+        val loaded =
+            store
+                .read()
+                .orEmpty()
+                .mapNotNull { stored -> stored.toCookie()?.let { it to stored.userAgents } }
+                .filter { (cookie, _) -> cookie.expiresAt > time }
+        cookies = loaded.map { it.first }.toMutableList()
+        loaded.forEach { (cookie, bound) -> agents.read(cookie, bound) }
+    }
+
     private var discarded = false
 
     /** What solvers put into this jar and may still take out again. */
@@ -49,7 +59,12 @@ class FileCookieJar(
         val fresh = cookies.filterNot { outdated(it, since) }
         if (fresh.isEmpty()) return
         fresh.forEach { cookie ->
-            this.cookies.removeAll { it.name == cookie.name && it.domain == cookie.domain && it.path == cookie.path }
+            // One that ran out takes its user agent along; renewing it keeps the agent.
+            this.cookies.removeAll {
+                val same = it.name == cookie.name && it.domain == cookie.domain && it.path == cookie.path
+                if (same && it.expiresAt <= now()) agents.expired(it)
+                same
+            }
             if (cookie.expiresAt > now()) this.cookies += cookie
         }
         persist()
@@ -94,6 +109,7 @@ class FileCookieJar(
         incoming.filterNot { outdated(it, since) }.forEach { cookie ->
             val index = cookies.indexOfFirst { it.name == cookie.name && it.domain == cookie.domain && it.path == cookie.path }
             val existing = cookies.getOrNull(index)
+            if (existing != null && existing.expiresAt <= time) agents.expired(existing)
             when {
                 cookie.expiresAt <= time -> if (existing != null) cookies.removeAt(index).also { changed++ }
                 existing == cookie -> Unit
@@ -156,6 +172,7 @@ class FileCookieJar(
     fun replace(incoming: List<Cookie>) {
         if (incoming.isEmpty()) return
         mark(incoming.map { registrable(it.domain) })
+        agents.importedOver(incoming, ::registrable)
         apply(incoming, since = generation)
         // Also when nothing differs: after a failed write, memory is ahead of the file.
         persist()
@@ -187,11 +204,14 @@ class FileCookieJar(
     fun discard() {
         discarded = true
         cookies.clear()
+        agents.retain(cookies)
         store.delete()
     }
 
-    private fun persist() {
-        if (!discarded) store.write(cookies.map(StoredCookie::of))
+    /** Writes the file. The caller holds the jar's lock. */
+    internal fun persist() {
+        agents.retain(cookies)
+        if (!discarded) store.write(cookies.map { StoredCookie.of(it, agents.written(it)) })
     }
 
     @Serializable
@@ -206,6 +226,8 @@ class FileCookieJar(
         val hostOnly: Boolean,
         val persistent: Boolean,
         val sameSite: String? = null,
+        /** Absent in files of earlier versions, which ignore it in newer ones. */
+        val userAgents: Map<String, String> = emptyMap(),
     ) {
         fun toCookie(): Cookie? =
             runCatching {
@@ -229,19 +251,22 @@ class FileCookieJar(
             /** The end of year 9999: what OkHttp gives a session cookie, and the latest it takes. */
             private const val LATEST_DATE = 253_402_300_799_999L
 
-            fun of(cookie: Cookie) =
-                StoredCookie(
-                    name = cookie.name,
-                    value = cookie.value,
-                    expiresAt = cookie.expiresAt,
-                    domain = cookie.domain,
-                    path = cookie.path,
-                    secure = cookie.secure,
-                    httpOnly = cookie.httpOnly,
-                    hostOnly = cookie.hostOnly,
-                    persistent = cookie.persistent,
-                    sameSite = cookie.sameSite,
-                )
+            fun of(
+                cookie: Cookie,
+                userAgents: Map<String, String>,
+            ) = StoredCookie(
+                name = cookie.name,
+                value = cookie.value,
+                expiresAt = cookie.expiresAt,
+                domain = cookie.domain,
+                path = cookie.path,
+                secure = cookie.secure,
+                httpOnly = cookie.httpOnly,
+                hostOnly = cookie.hostOnly,
+                persistent = cookie.persistent,
+                sameSite = cookie.sameSite,
+                userAgents = userAgents,
+            )
         }
     }
 }
