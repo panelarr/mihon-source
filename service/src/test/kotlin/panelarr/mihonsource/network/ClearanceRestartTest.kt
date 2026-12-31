@@ -90,6 +90,71 @@ class ClearanceRestartTest : SolverTestBase() {
     }
 
     @Test
+    fun `a failed round in which the site removes its cookie leaves the user agent`() {
+        call("/a")
+        var asked = 0
+        // The site asks again, and takes the cookies away when it refuses the solver's clearance.
+        // Both are bound to the agent, so one that stayed would still carry it.
+        site = { request ->
+            when {
+                request.url.encodedPath != "/b" -> {
+                    if (cleared(request)) ok("{}") else challenge()
+                }
+
+                ++asked == 1 -> {
+                    challenge()
+                }
+
+                else -> {
+                    listOf("session", "clearance")
+                        .fold(challenge().newBuilder()) { answer, name -> answer.addHeader("Set-Cookie", "$name=; Max-Age=0; Path=/") }
+                        .build()
+                }
+            }
+        }
+        runCatching { call("/b") }
+        assertEquals(SOLVER_AGENT, network.userAgentFor(host))
+        assertEquals(SOLVER_AGENT, agentAfterRestart())
+        val solves = solved.size
+        assertEquals(200, call("/c", restarted().forSource(1)).code)
+        assertEquals(solves, solved.size)
+    }
+
+    @Test
+    fun `cookies cleared or imported while a round runs get no user agent`() {
+        val imported =
+            Cookie
+                .Builder()
+                .name("clearance")
+                .value("imported")
+                .domain(host)
+                .build()
+        val changes: List<(FileCookieJar) -> Unit> =
+            listOf(
+                { it.replace(listOf(imported)) },
+                // Stored again by later work, so there is a cookie the agent could be bound to.
+                { jar ->
+                    jar.erase()
+                    jar.merge(listOf(imported))
+                },
+            )
+        for ((index, change) in changes.withIndex()) {
+            site = { request ->
+                if (cleared(request)) {
+                    change(network.jar())
+                    ok("{}")
+                } else {
+                    challenge()
+                }
+            }
+            call("/$index")
+            assertEquals(UserAgents.DEFAULT, network.userAgentFor(host), "change $index")
+            assertEquals(UserAgents.DEFAULT, agentAfterRestart(), "change $index after a restart")
+            network.jar().erase()
+        }
+    }
+
+    @Test
     fun `the user agent goes with cleared, imported over and expired cookies`() {
         val url = siteServer.url("/")
         val clearance =

@@ -24,6 +24,8 @@ internal class CookieTrials(
         var own: Cookie?,
         var since: Long,
     ) {
+        /** The user agents bound to [own], which go from the jar with it when the site removes it. */
+        var agents: Map<String, String> = emptyMap()
         var rounds = 0
 
         /** The solvers' cookies, with the [CookieClears] mark of the latest request each came for. */
@@ -54,6 +56,7 @@ internal class CookieTrials(
             if (current != null && current !in entry.solved) {
                 // Read under the jar's lock, so only a clear or import from now on makes it out of date.
                 entry.own = current
+                entry.agents = jar.agents.written(current).toMap()
                 entry.since = jar.generation
             }
             entry.rounds++
@@ -112,6 +115,10 @@ internal class CookieTrials(
         val own = entry.own?.takeUnless { jar.outdated(it, entry.since) }
         if (own != null) {
             jar.merge(listOf(own), since = entry.since)
+            if (jar.agents.written(own).isEmpty()) {
+                jar.agents.read(own, entry.agents)
+                jar.persist()
+            }
         } else if (current != null) {
             jar.removeIf { it == current }
         }

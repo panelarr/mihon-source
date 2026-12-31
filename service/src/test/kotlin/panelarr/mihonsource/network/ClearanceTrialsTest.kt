@@ -49,6 +49,26 @@ class ClearanceTrialsTest {
     }
 
     @Test
+    fun `a user agent is kept with Cloudflare's cookie only, also from a late solve`() {
+        val cookies = listOf("cf_clearance", "other").map { SolvedCookie(it, "x", url.host) }
+        trials.keep(Solution(url.toString(), url.toString(), 200, "late agent", cookies, null, 0), url, jar)
+        val bound = jar.all().filter { jar.agents.written(it).isNotEmpty() }
+        assertEquals(listOf("cf_clearance"), bound.map { it.name })
+    }
+
+    @Test
+    fun `a cookie set again after it ran out doesn't get its user agent`() {
+        var time = 0L
+        val jar = FileCookieJar(dir.resolve("expiring.json")) { time }
+        val cookie = session("first").newBuilder().expiresAt(1000).build()
+        jar.saveFromResponse(url, listOf(cookie))
+        jar.agents.bind("1/${url.host}", "agent", listOf(cookie), since = 0)
+        time = 2000
+        jar.saveFromResponse(url, listOf(session("second")))
+        assertNull(jar.agents.of("1/${url.host}"))
+    }
+
+    @Test
     fun `sources sharing a jar don't lose its login to overlapping rounds that didn't pass`() {
         for (firstEndsFirst in listOf(true, false)) {
             val other = ClearanceTrials { 2 }
