@@ -176,6 +176,50 @@ class ImageMemoryTest {
     }
 
     @Test
+    fun `another source keeps getting in while a slow one has a page in line`() {
+        val quick = ImageMemory(2 * PAGE_BYTES, 3 * PAGE_BYTES, patience = Duration.ofMinutes(5), slow = Duration.ofMillis(50))
+        val holders = List(2) { Page("a", memory = quick).works() }
+        val own = Page("a", memory = quick).waits()
+
+        repeat(3) { Page("b", memory = quick).works().end() }
+
+        assertTrue(own.waitsStill())
+        holders.forEach { it.end() }
+        own.works().end()
+        assertEquals(0, quick.inUse)
+    }
+
+    @Test
+    fun `a slow source's page in line goes first once it fits`() {
+        val quick = ImageMemory(2 * PAGE_BYTES, 3 * PAGE_BYTES, patience = Duration.ofMinutes(5), slow = Duration.ZERO)
+        val holders = List(2) { Page("a", memory = quick).works() }
+        // Served after "a", so the page "a" has in line is the next in line.
+        Page("b", memory = quick).works().end()
+        // In line, but not looking again until told to, as a waiting thread that hasn't woken yet.
+        val look = CountDownLatch(1).also { releases += it }
+        val own = ImageJob("a", quick)
+        val taken =
+            executor.submit<ImageMemory.Outcome> {
+                quick.take(own, PAGE_BYTES, { false }) { wait ->
+                    look.await()
+                    wait()
+                }
+            }
+        until { quick.inLine == 1 }
+        holders[0].end()
+
+        // There is room, but it is for the page in line, not for one that comes now.
+        val other = Page("b", memory = quick).waits()
+
+        look.countDown()
+        assertEquals(ImageMemory.Outcome.TAKEN, taken.get(WAIT_SECONDS, TimeUnit.SECONDS))
+        other.works().end()
+        quick.giveBack(own)
+        holders[1].end()
+        assertEquals(0, quick.inUse)
+    }
+
+    @Test
     fun `a page larger than what is shared runs on its own`() {
         val small = Page("a").works()
         val large = Page("b", pixels = 4 * PAGE).waits()

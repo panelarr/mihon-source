@@ -14,7 +14,8 @@ import kotlin.concurrent.withLock
  *
  * Jobs of different sources take turns. When all that hold something have done so for longer than
  * [slow], they may be waiting for a site, so a source that holds nothing then gets in as well, with
- * the room otherwise kept for a [largest] picture. A job that turns out to need more goes before jobs
+ * the room otherwise kept for a [largest] picture, even past a job next in line that still doesn't
+ * fit. A job that turns out to need more goes before jobs
  * that hold nothing; when all that hold something wait for more, one is refused, as none of them
  * could ever go on.
  */
@@ -135,15 +136,32 @@ class ImageMemory(
     private fun advance(place: Place): Boolean {
         val more = more(place)
         if (more <= 0) return true
-        val fits = more <= free() || fitsBesideSlow(place)
-        if (!fits || !(grows(place) || isNext(place))) return false
+        val itsTurn = grows(place) || isNext(place) || isNextBesideSlow(place)
+        if (!itsTurn || !fits(place)) return false
         held[place.job] = Held(place.wanted, held[place.job]?.since ?: System.nanoTime())
         served[place.job.source] = ++turn
         moved.signalAll()
         return true
     }
 
-    private fun isNext(place: Place): Boolean = waiting.none(::grows) && place === waiting.minByOrNull { served[it.job.source] ?: 0 }
+    private fun fits(place: Place): Boolean = more(place) <= free() || fitsBesideSlow(place)
+
+    private fun servedLongestAgo(places: List<Place>): Place? = places.minByOrNull { served[it.job.source] ?: 0 }
+
+    private fun isNext(place: Place): Boolean = waiting.none(::grows) && place === servedLongestAgo(waiting)
+
+    /**
+     * Whether [place] may pass the next in line, which doesn't fit: that is then usually a slow source's
+     * own job, waiting for what that source holds, and would otherwise hold up every other source. It
+     * goes first again as soon as it fits. A job that holds something and waits for more isn't passed,
+     * or what it waits for could keep going to others.
+     */
+    private fun isNextBesideSlow(place: Place): Boolean {
+        val firstFits = servedLongestAgo(waiting)?.let(::fits) == true
+        if (firstFits || waiting.any(::grows) || !fitsBesideSlow(place)) return false
+        val holding = held.keys.mapTo(HashSet()) { it.source }
+        return place === servedLongestAgo(waiting.filter { it.job.source !in holding })
+    }
 
     private fun fitsBesideSlow(place: Place): Boolean {
         val now = System.nanoTime()

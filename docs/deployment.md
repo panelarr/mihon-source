@@ -37,8 +37,10 @@ About 175 MB of either is in use, most of it the result cache: its default `MIHO
 | 1 GB | 2 | about 22 million pixels |
 | 1.5 GB | 4 | about 42 million pixels |
 
-- Other pages wait, and sources take turns. When the pages being worked on take longer than 10 seconds, another source's page gets in beside them if it fits. Waiting doesn't count towards a source's timeouts and holds no place in its concurrency limit. A page that waited a minute fails with `ABORTED` and can be retried. Pages that need no such work never wait for memory.
+- Other pages wait, and sources take turns. When the pages being worked on take longer than 10 seconds, another source's page gets in beside them if it fits, unless one of them is waiting for more memory. Waiting doesn't count towards a source's timeouts and holds no place in its concurrency limit. A page that waited a minute fails with `ABORTED` and can be retried. Pages that need no such work don't wait for memory themselves.
+- A waiting page keeps one of the 16 requests for pages and images that can go to one host at a time. With 16 pages of one host in line, everything else on that host waits too, such as a search or a plain picture. Other hosts aren't affected.
 - A page larger than that fails with `UNSUPPORTED` and says so; more memory helps. Its size is read from the file's header, so a small file of a huge picture does no harm.
+- Long strips are where this shows. At 1 GB, a page of 800 × 20,000 that an extension puts back together passes, and one of 1600 × 15,000 is refused. An extension that makes a bitmap for each slice needs more, so for it 1200 × 15,000 is refused too. If that happens, give the container more memory, 1.5 GB for these sizes.
 - At 1 GB, 6 and 12 such pages at once went through without a failure in repeated runs, also beside a check of hundreds of series. The service then took about 750 MB.
 
 **What this doesn't cover:** work on threads an extension starts itself (only the size of each picture is checked there), pictures it keeps after the request, its own pixel arrays, and very large answers that aren't pictures. These can still fill the heap.
