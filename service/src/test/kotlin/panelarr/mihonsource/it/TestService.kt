@@ -29,6 +29,7 @@ class TestService(
     storeRefreshInterval: java.time.Duration = java.time.Duration.ZERO,
     /** Tests see fresh results unless they test caching. */
     cacheTtls: Map<String, java.time.Duration> = AppConfig.DEFAULT_CACHE_TTLS.mapValues { java.time.Duration.ZERO },
+    cacheMaxBytes: Long = AppConfig.DEFAULT_CACHE_MB * 1024 * 1024,
     webView: panelarr.mihonsource.config.WebViewConfig? = null,
 ) : AutoCloseable {
     val app =
@@ -44,6 +45,7 @@ class TestService(
                 healthCheckSample = healthCheckSample,
                 storeRefreshInterval = storeRefreshInterval,
                 cacheTtls = cacheTtls,
+                cacheMaxBytes = cacheMaxBytes,
                 webView = webView,
             ),
         )

@@ -85,6 +85,23 @@ sourceSets.main {
     resources.srcDir(buildInfo.map { layout.buildDirectory.dir("generated/build-info").get() })
 }
 
+// Checks thousands of series again and again and prints what the service's process takes:
+//   ./gradlew :service:memoryCheck --args="12 3000"
+tasks.register<JavaExec>("memoryCheck") {
+    group = "panelarr"
+    description = "Measures the service's memory over repeated chapter checks."
+    dependsOn(testExtensions, "installDist")
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass = "panelarr.mihonsource.fixtures.MemoryCheck"
+    val jars = files(testExtensions)
+    val installed = layout.buildDirectory.file("install/mihon-source/bin/mihon-source")
+    jvmArgumentProviders +=
+        CommandLineArgumentProvider {
+            listOf("-Dtest.extensions=" + jars.files.joinToString(File.pathSeparator), "-Dmemory.service=" + installed.get().asFile.path)
+        }
+    systemProperty("memory.dockerfile", rootProject.file("Dockerfile").path)
+}
+
 // Writes the fixture extension store (the lib 1.6 test extension, signed with a test key)
 // to a directory, for end-to-end tests of other repos against this service:
 //   ./gradlew :service:exportFixtureStore -PfixtureStoreDir=/tmp/store

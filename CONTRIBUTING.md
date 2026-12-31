@@ -30,6 +30,16 @@ make check   # detekt, ktlint and all tests
 
 Other Panelarr repos test against a real mihon-source and an extension store. `./gradlew :service:exportFixtureStore -PfixtureStoreDir=DIR` writes the test store to `DIR`: `v1/` and `v2/` (the lib 1.6 test extension at 1.6.2 and 1.6.3, with an English and a French source) and `FINGERPRINT` (the test signing key). Serve `v1` or `v2` at one URL to test an update.
 
+## Checking memory
+
+`MemoryGrowthTest` fails when repeated chapter checks leave something behind in the heap, or more threads or classes. What the JVM itself keeps depends on its options, so measure that after changing them in the Dockerfile, or a library that uses native memory (Linux only):
+
+```sh
+./gradlew :service:memoryCheck --args="12 3000 620"   # checks, series per check, seconds of quiet at the end
+```
+
+It runs the built service with the Dockerfile's options as if in a 1 GB container, prints its memory after each check and fails when it still grows after the fourth. `MEMORY_LIMIT` (e.g. `768m`) and `MEMORY_JAVA_OPTS` try other settings.
+
 ## Changing the API
 
 The admin API protos in `proto/` are the source of truth for `panelarr.mihon.v1`. The source API (`panelarr.source.v1`) is shared by every Panelarr source plugin and lives in [source-api](https://github.com/panelarr/source-api). mihon-source pins a copy in `third_party/source-api/`: don't edit it (the build fails if you do). Change the protos in source-api, then pin the new version:
