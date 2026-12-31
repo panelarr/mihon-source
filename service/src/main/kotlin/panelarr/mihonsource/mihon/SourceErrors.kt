@@ -245,8 +245,11 @@ object SourceErrors {
         return challenge?.let { it.copy(remark = it.remark ?: "a challenge that wasn't passed") }
     }
 
-    /** Whether [error] is the site's own answer (an HTTP error or a challenge), which no browser outage explains. */
-    fun siteAnswered(error: Throwable): Boolean = rootCause(error).let { it is HttpException || it is ChallengeException }
+    /**
+     * The site's own answer (an [HttpException] or a [ChallengeException]) that [error] comes
+     * from, or null. No browser outage explains such a failure.
+     */
+    fun siteAnswer(error: Throwable): Throwable? = rootCause(error).takeIf { it is HttpException || it is ChallengeException }
 
     /** Whether [error] is the network failing on the way to the site, or dropping the connection. */
     fun transportFailed(error: Throwable): Boolean = callTimedOut(error) || isNetworkFailure(rootCause(error))

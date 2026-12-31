@@ -52,17 +52,36 @@ class LastAnswer {
         private set
 
     private val refusals = ConcurrentHashMap<Int, Refusal>()
-    private val remarks = ConcurrentHashMap<Int, String>()
+
+    /** The answers something was remarked on, the last one for each host and status. */
+    private val remarked = LinkedHashMap<Pair<String, Int>, Refusal>()
+    private var ended = false
 
     /** The last error answer with [status] that arrived during the call, or null. */
-    fun refusal(status: Int): Refusal? = refusals[status]?.copy(remark = remarks[status])
+    fun refusal(status: Int): Refusal? = refusals[status]
+
+    /**
+     * The call is over: the answers with a remark, for whoever reports the call. A remark made
+     * after this is refused, as nothing would report it any more.
+     */
+    @Synchronized
+    fun end(): List<Refusal> {
+        ended = true
+        return remarked.values.toList()
+    }
+
+    @Synchronized
+    private fun keep(refusal: Refusal): Boolean {
+        if (ended) return false
+        refusals[refusal.status] = refusal
+        remarked[refusal.host to refusal.status] = refusal
+        return true
+    }
 
     private fun arrived(response: Response) {
         status = response.code
-        Refusal.of(response)?.let {
-            refusals[it.status] = it
-            remarks.remove(it.status)
-        }
+        // A later answer replaces what was remarked on an earlier one with its status.
+        Refusal.of(response)?.let { refusals[it.status] = it }
     }
 
     /** Makes requests created in a coroutine with this element report to this. */
@@ -97,17 +116,17 @@ class LastAnswer {
         }
 
         /**
-         * Says what the networking made of the [status] answer of [call]. False when the call isn't
-         * one of a source call's, so nothing will report it.
+         * Says what the networking made of the error answer [response] of [call]. False when nothing
+         * will report it: the call isn't one of a source call's, or that call is already over.
          */
         fun remark(
             call: Call,
-            status: Int,
+            response: Response,
             text: String,
         ): Boolean {
             val answer = requests[call] ?: return false
-            answer.remarks[status] = text
-            return true
+            val refusal = Refusal.of(response) ?: return false
+            return answer.keep(refusal.copy(remark = text))
         }
     }
 

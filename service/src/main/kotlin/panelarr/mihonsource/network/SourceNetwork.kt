@@ -412,8 +412,8 @@ class SourceNetwork(
             // Kept so a blocked source can be diagnosed: was it a challenge we didn't recognize?
             val solverAgent = clearances.agentFor(host) != null
             val remark = "not recognized as a challenge, solver's user agent in use: $solverAgent"
-            // A source call that fails logs it with the refusal; nothing else reports other requests.
-            if (!LastAnswer.remark(call, response.code, remark)) {
+            // A source call logs it when it ends; nothing else reports other requests.
+            if (!LastAnswer.remark(call, response, remark)) {
                 log.info(
                     "HTTP {} from {} (Server: {}, Content-Type: {}, solver's user agent in use: {}) " +
                         "doesn't look like a challenge; not solving",
@@ -429,7 +429,7 @@ class SourceNetwork(
         return profile.solver ?: run {
             response.close()
             val id = profile.profileId ?: "none"
-            if (!LastAnswer.remark(call, response.code, "a challenge, but the network profile ($id) has no solver")) {
+            if (!LastAnswer.remark(call, response, "a challenge, but the network profile ($id) has no solver")) {
                 log.info("Challenge from {} for source {}, but its network profile ({}) has no solver", host, sourceId() ?: "?", id)
             }
             throw ChallengeException(

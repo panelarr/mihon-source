@@ -18,10 +18,15 @@ import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import io.grpc.StatusException
 import io.grpc.protobuf.StatusProto
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.SerializationException
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -32,6 +37,7 @@ import org.junit.jupiter.api.io.TempDir
 import org.slf4j.LoggerFactory
 import panelarr.mihonsource.extension.ExtensionManager
 import panelarr.mihonsource.extension.ExtensionRecord
+import panelarr.mihonsource.network.ChallengeException
 import panelarr.mihonsource.network.FileIntegrationsStore
 import panelarr.mihonsource.network.ProfileResolver
 import panelarr.mihonsource.network.Refusal
@@ -44,6 +50,9 @@ import java.time.Duration
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -262,7 +271,7 @@ class RefusalLogTest {
     @Test
     fun `an answer the extension gets over is no warning`() {
         answer(429, "Retry-After" to "1")
-        answer(403)
+        forbidden()
         answer(200)
         runBlocking {
             sources.call(source, "pages") {
@@ -272,7 +281,207 @@ class RefusalLogTest {
             }
         }
         assertEquals(emptyList(), warnings())
-        assertTrue(logs.list.none { it.level == Level.INFO && "403" in it.formattedMessage }, logs.list.toString())
+        // The 403 that may have been a challenge is noted; it is no warning.
+        assertEquals(listOf(unrecognized("pages", "/api/pages")), notes())
+    }
+
+    private fun notes() = logs.list.filter { it.level == Level.INFO }.map { it.formattedMessage }
+
+    private fun unrecognized(
+        operation: String,
+        path: String,
+    ) = "Source 7 $operation: GET ${site.hostName}$path answered HTTP 403 (Server: edge; Content-Type: text/plain); " +
+        "not recognized as a challenge, solver's user agent in use: false"
+
+    private fun forbidden() = answer(403, "Server" to "edge", "Content-Type" to "text/plain")
+
+    @Test
+    fun `an unrecognized 403 the extension swallows is noted, and repeats are counted`() {
+        repeat(3) {
+            forbidden()
+            runBlocking { sources.call(source, "pages") { get().close() } }
+        }
+        assertEquals(emptyList(), warnings())
+        assertEquals(listOf(unrecognized("pages", "/api/pages")), notes())
+    }
+
+    @Test
+    fun `an unrecognized 403 is noted when the call fails on the extension's own error after a 200`() {
+        forbidden()
+        answer(200)
+        assertFailsWith<StatusException> {
+            runBlocking {
+                sources.call(source, "pages") {
+                    get("/first").close()
+                    get().close()
+                    throw SerializationException("unexpected token")
+                }
+            }
+        }
+        assertEquals(listOf(unrecognized("pages", "/first")), notes())
+        assertTrue(warnings().none { "answered HTTP" in it }, warnings().toString())
+    }
+
+    @Test
+    fun `an unrecognized 403 is noted when the call fails on a later 404`() {
+        forbidden()
+        answer(404)
+        assertFailsWith<StatusException> {
+            runBlocking {
+                sources.call(source, "pages") {
+                    get("/first").close()
+                    get().use { throw HttpException(it.code) }
+                }
+            }
+        }
+        assertEquals(listOf(unrecognized("pages", "/first")), notes())
+        assertEquals(listOf("Source 7 pages: GET ${site.hostName}/api/pages answered HTTP 404"), warnings())
+    }
+
+    @Test
+    fun `an unrecognized 403 is noted when the caller gives up on the call`() {
+        forbidden()
+        runBlocking {
+            val answered = CompletableDeferred<Unit>()
+            val job =
+                launch {
+                    sources.call(source, "pages") {
+                        get().close()
+                        answered.complete(Unit)
+                        awaitCancellation()
+                    }
+                }
+            answered.await()
+            job.cancelAndJoin()
+        }
+        assertEquals(listOf(unrecognized("pages", "/api/pages")), notes())
+    }
+
+    @Test
+    fun `a request answered after its call ended is logged on its own`() {
+        forbidden()
+        val late = runBlocking { sources.call(source, "pages") { client.newCall(Request.Builder().url(site.url("/late")).build()) } }
+        late.execute().close()
+        assertEquals(1, notes().count { "doesn't look like a challenge" in it }, logs.list.toString())
+    }
+
+    /** A call that fails on a 429 that [send] gets where the service doesn't see the answer. */
+    private fun unseen(
+        operation: String,
+        send: (Request) -> Response,
+    ) {
+        answer(429, "Retry-After" to "120")
+        val status =
+            assertFailsWith<StatusException> {
+                runBlocking {
+                    sources.call(source, operation) {
+                        send(Request.Builder().url(site.url("/api/pages")).build()).use { throw HttpException(it.code) }
+                    }
+                }
+            }
+        assertEquals("RATE_LIMITED", SourceErrors.outcome(status))
+        assertEquals(30, retrySeconds(status))
+    }
+
+    private fun unseenLine(operation: String) = "Source 7 $operation: failed with HTTP 429, but the answer itself wasn't seen"
+
+    @Test
+    fun `a refusal to a client of the extension's own leaves a line`() {
+        val own = OkHttpClient()
+        repeat(2) { unseen("pages") { own.newCall(it).execute() } }
+        assertEquals(listOf(unseenLine("pages")), warnings())
+    }
+
+    @Test
+    fun `a refusal to a client with the extension's own event listener leaves a line`() {
+        val own = client.newBuilder().eventListener(object : EventListener() {}).build()
+        unseen("search") { own.newCall(it).execute() }
+        assertEquals(listOf(unseenLine("search")), warnings())
+    }
+
+    @Test
+    fun `a refusal to a request on the extension's own thread leaves a line`() {
+        unseen("popular") { request ->
+            val response = CompletableFuture<Response>()
+            thread { runCatching { client.newCall(request).execute() }.fold(response::complete, response::completeExceptionally) }
+            response.get(10, TimeUnit.SECONDS)
+        }
+        assertEquals(listOf(unseenLine("popular")), warnings())
+    }
+
+    @Test
+    fun `a challenge whose answer wasn't seen leaves a line`() {
+        answer(403, "cf-mitigated" to "challenge")
+        val own = client.newBuilder().eventListener(object : EventListener() {}).build()
+        assertFailsWith<StatusException> {
+            runBlocking { sources.call(source, "pages") { own.newCall(Request.Builder().url(site.url("/")).build()).await().close() } }
+        }
+        assertEquals(
+            listOf("Source 7 pages: failed with a challenge (HTTP 403 or 503), but the answer itself wasn't seen"),
+            warnings(),
+        )
+    }
+
+    @Test
+    fun `a challenge the extension reports after another answer is said to be one not passed`() {
+        answer(500)
+        assertFailsWith<StatusException> {
+            runBlocking {
+                sources.call(source, "pages") {
+                    get().close()
+                    throw ChallengeException("blocked")
+                }
+            }
+        }
+        assertEquals(
+            listOf("Source 7 pages: GET ${site.hostName}/api/pages answered HTTP 500; a challenge that wasn't passed"),
+            warnings(),
+        )
+    }
+
+    @Test
+    fun `a remark doesn't outlive the answer it was made on`() {
+        // The same client without the part that remarks on answers.
+        val plain =
+            client
+                .newBuilder()
+                .apply { interceptors().removeIf { it.javaClass.simpleName == "CloudflareInterceptor" } }
+                .build()
+        answer(403)
+        answer(403)
+        assertFailsWith<StatusException> {
+            runBlocking {
+                sources.call(source, "pages") {
+                    get("/first").close()
+                    plain.newCall(Request.Builder().url(site.url("/second")).build()).await().use { throw HttpException(it.code) }
+                }
+            }
+        }
+        assertEquals(listOf("Source 7 pages: GET ${site.hostName}/second answered HTTP 403"), warnings())
+    }
+
+    @Test
+    fun `long header values are cut and control characters in them blanked`() {
+        answer(502, "Server" to "a\tb" + "c".repeat(200))
+        refused()
+        assertEquals(
+            listOf("Source 7 pages: GET ${site.hostName}/api/pages answered HTTP 502 (Server: a b${"c".repeat(97)})"),
+            warnings(),
+        )
+    }
+
+    @Test
+    fun `only so many repeat counts are kept`() {
+        val log = RefusalLog(nanoTime = { 0L })
+        val refusal = Refusal("GET", 429, "site.test", "/a", emptyList(), null)
+        log.report(0, "pages", refusal)
+        // Another 499 leave the first one counted, one more pushes out the oldest.
+        for (id in 1L..499L) log.report(id, "pages", refusal)
+        log.report(0, "pages", refusal)
+        assertEquals(500, warnings().size)
+        for (id in 500L..999L) log.report(id, "pages", refusal)
+        log.report(0, "pages", refusal)
+        assertEquals(1001, warnings().size)
     }
 
     @Test
