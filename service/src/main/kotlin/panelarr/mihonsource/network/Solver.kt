@@ -20,6 +20,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** What a solver returned: clearance cookies, the user agent they're bound to, and the page. */
 data class Solution(
@@ -33,7 +34,12 @@ data class Solution(
     val solvedAtMillis: Long,
     /** False when the solver says the site showed its browser no challenge; true also when it doesn't say. */
     val challengeFound: Boolean = true,
-)
+) {
+    private val refusalCounted = AtomicBoolean()
+
+    /** True once for each round, so that the requests sharing it count as one refusal. */
+    fun countRefusal(): Boolean = refusalCounted.compareAndSet(false, true)
+}
 
 @Serializable
 data class SolvedCookie(
@@ -46,10 +52,13 @@ data class SolvedCookie(
     val secure: Boolean = false,
 )
 
-class SolverException(
+open class SolverException(
     message: String,
     cause: Throwable? = null,
 ) : IOException(message, cause)
+
+/** A queued solve that wasn't run: by its turn, every request waiting for it was paused. */
+class SolverPausedException : SolverException("the solver isn't asked for some minutes")
 
 /** A request that waits for a solve. */
 class SolveWaiter(
@@ -57,6 +66,8 @@ class SolveWaiter(
     val isGone: () -> Boolean,
     /** Keeps the clearance of a solve that ends after the request stopped waiting for it. */
     val keepLate: (Solution) -> Unit,
+    /** True when the request's part of the site got paused while its solve waited for its turn. */
+    val isPaused: () -> Boolean = { false },
 )
 
 /**
@@ -67,8 +78,9 @@ class SolveWaiter(
  * [solvePage] gets another URL's. A solver is only ever asked once at a time for a host.
  *
  * A solve belongs to the requests waiting for it. One that gives up stops waiting at once;
- * a queued solve that nobody waits for any more is skipped when its turn comes. A solve
- * the solver already has is left to finish, as the solver would go on with it anyway.
+ * a queued solve that nobody waits for any more, or only requests that are paused by now, is
+ * skipped when its turn comes. A solve the solver already has is left to finish, as the solver
+ * would go on with it anyway.
  */
 class SolverClient(
     private val http: OkHttpClient,
@@ -159,16 +171,23 @@ class SolverClient(
         return await(flight, waiter)
     }
 
-    /** Runs [flight]'s solve now that its turn has come, unless every request for it has given up. */
+    /** Runs [flight]'s solve now that its turn has come, unless no request for it wants it any more. */
     private fun run(
         key: FlightKey,
         flight: Flight,
         solver: SolverSettings,
         solve: () -> Solution,
     ) {
-        val wanted = inFlight.compute(key) { _, _ -> flight.takeIf { it.waiters.any { waiter -> !waiter.isGone() } } }
+        var paused = false
+        val wanted =
+            inFlight.compute(key) { _, _ ->
+                val alive = flight.waiters.filterNot { it.isGone() }
+                paused = alive.isNotEmpty() && alive.all { it.isPaused() }
+                flight.takeIf { alive.isNotEmpty() && !paused }
+            }
         if (wanted == null) {
-            flight.result.completeExceptionally(SolverException("nobody waits for this solve"))
+            val skipped = if (paused) SolverPausedException() else SolverException("nobody waits for this solve")
+            flight.result.completeExceptionally(skipped)
             return
         }
         flight.started = true

@@ -26,9 +26,12 @@ internal class CookieTrials(
     ) {
         var rounds = 0
 
-        /** The solvers' cookies, with the [CookieClears] mark of the request each came for. */
+        /** The solvers' cookies, with the [CookieClears] mark of the latest request each came for. */
         val solved = mutableMapOf<Cookie, Long>()
         val passed = mutableListOf<Cookie>()
+
+        /** The solvers' cookies from before what is there was last changed by something else. */
+        val older = mutableSetOf<Cookie>()
     }
 
     // Guarded by the jar, so that nothing is stored between a look at it and the change.
@@ -44,14 +47,17 @@ internal class CookieTrials(
             val current = present[key]
             val entry = held.getOrPut(key) { Held(current, jar.generation) }
             // Not a solver's: what is there now, or that nothing is, is newer than any clearance that passed.
-            if (current !in entry.solved) entry.passed.clear()
+            if (current !in entry.solved) {
+                entry.passed.clear()
+                entry.older += entry.solved.keys
+            }
             if (current != null && current !in entry.solved) {
                 // Read under the jar's lock, so only a clear or import from now on makes it out of date.
                 entry.own = current
                 entry.since = jar.generation
             }
             entry.rounds++
-            entry.solved[cookie] = CookieClears.startedAt()
+            entry.came(cookie)
         }
         jar.saveFromResponse(url, cookies)
     }
@@ -63,7 +69,7 @@ internal class CookieTrials(
     ) = synchronized(jar) {
         cookies.forEach { cookie ->
             held[key(cookie)]?.let {
-                it.solved[cookie] = CookieClears.startedAt()
+                it.came(cookie)
                 it.passed += cookie
             }
         }
@@ -80,7 +86,7 @@ internal class CookieTrials(
     ) = synchronized(jar) {
         cookies.associateBy(::key).forEach { (key, cookie) ->
             val entry = held.getValue(key)
-            if (passed) entry.passed += cookie
+            if (passed && cookie !in entry.older) entry.passed += cookie
             if (--entry.rounds == 0) {
                 held.remove(key)
                 settle(key, entry)
@@ -97,11 +103,18 @@ internal class CookieTrials(
         if (current != null && current !in entry.solved) return
         entry.passed.removeAll { jar.outdated(it, entry.solved.getValue(it)) }
         if (entry.passed.isNotEmpty()) {
-            if (current != null && current !in entry.passed) jar.merge(listOf(entry.passed.last()))
+            val last = entry.passed.last()
+            // With its own round's mark: the request ending now may be from before a clear.
+            if (current != null && current !in entry.passed) jar.merge(listOf(last), since = entry.solved.getValue(last))
             return
         }
         if (current != null) jar.removeIf { it == current }
         entry.own?.let { jar.merge(listOf(it), since = entry.since) }
+    }
+
+    private fun Held.came(cookie: Cookie) {
+        solved.merge(cookie, CookieClears.startedAt(), ::maxOf)
+        older -= cookie
     }
 
     private fun key(cookie: Cookie) = Key(cookie.name, cookie.domain, cookie.path)
