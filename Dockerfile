@@ -53,9 +53,15 @@ COPY --from=build /src/service/build/install/mihon-source /opt/mihon-source
 # Picks a temporary directory code can run from (see the script), then starts the service.
 COPY --chmod=0755 docker/entrypoint.sh /opt/mihon-source/bin/entrypoint
 
+# Memory for a small container, see docs/deployment.md#memory. The heap gets half of the limit,
+# as extensions' classes, threads and buffers need room beside it. G1 with these free ratios
+# hands unused heap back, also when idle: it then does a full collection every 5 minutes, as
+# a concurrent one leaves too much. The collector the JVM picks for a small container keeps
+# the heap at its largest. glibc keeps freed memory as well: two arenas and trimming limit that.
 ENV MIHON_DATA_DIR=/data \
     MIHON_PORT=8902 \
-    JAVA_OPTS="-XX:MaxRAMPercentage=75 -Djava.awt.headless=true -Dpolyglot.engine.WarnInterpreterOnly=false"
+    MALLOC_ARENA_MAX=2 \
+    JAVA_OPTS="-XX:MaxRAMPercentage=50 -XX:+UseG1GC -XX:G1PeriodicGCInterval=300000 -XX:-G1PeriodicGCInvokesConcurrent -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=30 -XX:TrimNativeHeapInterval=60000 -Djava.awt.headless=true -Dpolyglot.engine.WarnInterpreterOnly=false"
 
 USER mihon
 VOLUME /data

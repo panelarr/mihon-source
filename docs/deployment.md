@@ -13,8 +13,23 @@ mihon-source runs third-party code: every extension you install executes inside 
 | Volume on `/data` only | All state lives there ([configuration](configuration.md)). Nothing else needs to persist. |
 | `cap_drop: [ALL]` and `no-new-privileges` | The service needs no Linux capabilities. |
 | Non-root user | The image runs as uid 10001. Don't override it with root. |
-| `mem_limit`, `pids_limit` | Bound what a misbehaving extension can take. About 1 GB is plenty for dozens of extensions. |
+| `mem_limit`, `pids_limit` | Bound what a misbehaving extension can take. Start with 1 GB, see [Memory](#memory). |
 | No Docker socket, no host network | Nothing in mihon-source needs them. |
+
+### Memory
+
+**Give the container 1 GB.** The Java heap may take half of the limit. The rest is for what lives outside it (extensions' classes, compiled code, threads, buffers, the JavaScript engine) and for files in a tmpfs `/tmp`, which count too. If the container keeps reaching its limit or swaps a lot, as it may with many extensions, give it 1.5 GB. Below 768 MB little is left for extensions.
+
+The image's JVM options keep the process small and give memory back after a burst of work, such as a host's check of thousands of series: some of it while it runs, the rest within about 10 minutes of quiet. Repeated checks of 3,000 series on three small test sources, with the options for a 1 GB limit, took:
+
+| | Before | Now |
+|---|---|---|
+| Resident memory after checks 4 to 12 | 763 to 799 MB | 535 to 605 MB |
+| After a quiet time | 793 MB (30 seconds) | 439 MB (10 minutes) |
+
+About 175 MB of either is in use, most of it the result cache: its default `MIHON_CACHE_MAX_MB` of 64 counts results as they are sent, and they take about 150 MB in memory. Real extensions need more than the test ones, so expect higher numbers.
+
+The options are in `JAVA_OPTS`. **Setting `JAVA_OPTS` yourself replaces all of them**, so start from the line in the [Dockerfile](../Dockerfile). To change only the heap's share, copy the whole line and change `-XX:MaxRAMPercentage`.
 
 ### Why `/tmp` needs `exec`
 
