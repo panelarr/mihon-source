@@ -18,7 +18,7 @@ class ClearanceTrialsTest {
 
     private val url = "https://catalog.test/".toHttpUrl()
     private val jar by lazy { FileCookieJar(dir.resolve("jar.json")).apply { saveFromResponse(url, listOf(session("own"))) } }
-    private val trials = ClearanceTrials()
+    private val trials = ClearanceTrials { 1 }
 
     private fun session(value: String) =
         Cookie
@@ -49,9 +49,29 @@ class ClearanceTrialsTest {
     }
 
     @Test
+    fun `a user agent is kept with Cloudflare's cookie only, also from a late solve`() {
+        val cookies = listOf("cf_clearance", "other").map { SolvedCookie(it, "x", url.host) }
+        trials.keep(Solution(url.toString(), url.toString(), 200, "late agent", cookies, null, 0), url, jar)
+        val bound = jar.all().filter { jar.agents.written(it).isNotEmpty() }
+        assertEquals(listOf("cf_clearance"), bound.map { it.name })
+    }
+
+    @Test
+    fun `a cookie set again after it ran out doesn't get its user agent`() {
+        var time = 0L
+        val jar = FileCookieJar(dir.resolve("expiring.json")) { time }
+        val cookie = session("first").newBuilder().expiresAt(1000).build()
+        jar.saveFromResponse(url, listOf(cookie))
+        jar.agents.bind("1/${url.host}", "agent", listOf(cookie), since = 0)
+        time = 2000
+        jar.saveFromResponse(url, listOf(session("second")))
+        assertNull(jar.agents.of("1/${url.host}"))
+    }
+
+    @Test
     fun `sources sharing a jar don't lose its login to overlapping rounds that didn't pass`() {
         for (firstEndsFirst in listOf(true, false)) {
-            val other = ClearanceTrials()
+            val other = ClearanceTrials { 2 }
             val ends = listOf(trials to trials.round("first"), other to other.round("second"))
             for ((source, asked) in if (firstEndsFirst) ends else ends.reversed()) source.end(asked.host, passed = false)
             assertEquals("own", session(), "first ends first: $firstEndsFirst")
@@ -90,7 +110,7 @@ class ClearanceTrialsTest {
     @Test
     fun `a login cleared during overlapping rounds doesn't come back`() {
         jar
-        val other = ClearanceTrials()
+        val other = ClearanceTrials { 3 }
         CookieClears.during { trials.round("first") }
         jar.erase()
         CookieClears.during {
@@ -110,8 +130,8 @@ class ClearanceTrialsTest {
         // Of one source, which shares a host's trial, and of two sharing a jar.
         for ((oneSource, olderEndsLast) in listOf(true to true, true to false, false to true, false to false)) {
             jar.clear()
-            val older = ClearanceTrials()
-            val younger = if (oneSource) older else ClearanceTrials()
+            val older = ClearanceTrials { 4 }
+            val younger = if (oneSource) older else ClearanceTrials { 5 }
             CookieClears.during {
                 jar.replace(listOf(login))
                 older.round("older")
@@ -136,7 +156,7 @@ class ClearanceTrialsTest {
     @Test
     fun `the same login imported again during a round outlasts the next one`() {
         jar.replace(listOf(login))
-        val other = ClearanceTrials()
+        val other = ClearanceTrials { 6 }
         CookieClears.during { trials.round("first") }
         jar.replace(listOf(login))
         CookieClears.during {
@@ -162,7 +182,7 @@ class ClearanceTrialsTest {
     @Test
     fun `a clearance from before a clear doesn't come back when it passed`() {
         jar
-        val other = ClearanceTrials()
+        val other = ClearanceTrials { 7 }
         CookieClears.during {
             trials.round("before")
             jar.erase()
@@ -235,7 +255,7 @@ class ClearanceTrialsTest {
         assertEquals("solver", session())
         trials.end(url.host, passed = true)
         assertEquals("solver", session())
-        assertEquals("agent solver", trials.agentFor(url.host))
+        assertEquals("agent solver", trials.agentFor(url.host, jar))
 
         // One that got past first isn't undone by another that didn't.
         begin("next")
@@ -252,7 +272,7 @@ class ClearanceTrialsTest {
         trials.end(url.host, passed = false)
         trials.end(url.host, passed = false)
         assertEquals("own", session())
-        assertNull(trials.agentFor(url.host))
+        assertNull(trials.agentFor(url.host, jar))
     }
 
     @Test

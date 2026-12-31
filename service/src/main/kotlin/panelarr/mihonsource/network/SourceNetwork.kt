@@ -46,7 +46,7 @@ class SourceNetwork(
 ) : NetworkHelper.Backend {
     private val log = org.slf4j.LoggerFactory.getLogger(SourceNetwork::class.java)
     private val pool = ConnectionPool()
-    private val clearances = ClearanceTrials()
+    private val clearances = ClearanceTrials(sourceId)
     private var cachedVersion = -1L
 
     @Volatile
@@ -88,7 +88,7 @@ class SourceNetwork(
      * answered for (clearance cookies only work with it), unless the profile pins one.
      */
     fun userAgentFor(host: String): String {
-        val solverAgent = clearances.agentFor(host)
+        val solverAgent = clearances.agentFor(host, jar())
         return if (solverAgent != null && profile().userAgentMode != UserAgentMode.FIXED) solverAgent else userAgent()
     }
 
@@ -420,7 +420,7 @@ class SourceNetwork(
         if (!Challenges.isCandidate(response)) return null
         if (!Challenges.isChallenge(response)) {
             // Kept so a blocked source can be diagnosed: was it a challenge we didn't recognize?
-            val solverAgent = clearances.agentFor(host) != null
+            val solverAgent = clearances.agentFor(host, jar()) != null
             val remark = "not recognized as a challenge, solver's user agent in use: $solverAgent"
             // A source call logs it when it ends; nothing else reports other requests.
             if (!LastAnswer.remark(call, response, remark)) {
@@ -543,16 +543,24 @@ class SourceNetworks(
                 sourceId != null -> sourceId.toString()
                 else -> "global"
             }
-        return jars.computeIfAbsent(name) { FileCookieJar(cookieDir.resolve("$it.json")) }
+        return jarNamed(name)
     }
 
-    /** Deletes a source's own cookie jar. */
+    private fun jarNamed(name: String) = jars.computeIfAbsent(name) { FileCookieJar(cookieDir.resolve("$it.json")) }
+
+    /** Deletes a source's own cookie jar, and the user agents it got into shared ones. */
     fun deleteCookies(sourceId: Long) {
         live.remove(sourceId)
         // A WebView still open may hold the jar: its last sync mustn't write the file again.
         jars.remove(sourceId.toString())?.discard()
         java.nio.file.Files
             .deleteIfExists(cookieDir.resolve("$sourceId.json"))
+        cookieDir
+            .toFile()
+            .list()
+            .orEmpty()
+            .filter { it.startsWith("shared-") && it.endsWith(".json") }
+            .forEach { file -> jarNamed(file.removeSuffix(".json")).agents.forget { it.startsWith("$sourceId/") } }
     }
 
     companion object {
