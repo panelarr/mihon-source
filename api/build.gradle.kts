@@ -21,6 +21,25 @@ dependencies {
         api(libs.guava) {
             because("Guava before 33.7.2 has known vulnerabilities")
         }
+        // Armeria (armeria-core 1.42.0 and its grpc modules) brings brotli4j, and 1.23.0 has a known
+        // vulnerability (GHSA-x524-jrqf-vwq6). Pin brotli4j and its artifacts to 1.24.0, the first release
+        // with the fix. As an api constraint it reaches every module that uses Armeria through this one.
+        // Remove this block and the brotli4j entries in gradle/libs.versions.toml once Armeria is raised to
+        // 1.43.0 or later, which brings 1.24.0 itself.
+        listOf(
+            libs.brotli4j,
+            libs.brotli4j.service,
+            libs.brotli4j.native.linux.amd64,
+            libs.brotli4j.native.linux.s390x,
+            libs.brotli4j.native.linux.ppc64le,
+            libs.brotli4j.native.linux.aarch64,
+            libs.brotli4j.native.linux.armv7,
+            libs.brotli4j.native.linux.riscv64,
+            libs.brotli4j.native.windows.amd64,
+            libs.brotli4j.native.windows.aarch64,
+            libs.brotli4j.native.osx.amd64,
+            libs.brotli4j.native.osx.aarch64,
+        ).forEach { api(it) }
     }
 }
 
