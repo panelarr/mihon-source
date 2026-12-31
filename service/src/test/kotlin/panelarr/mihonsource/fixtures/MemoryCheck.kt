@@ -204,7 +204,9 @@ class MemoryCheck(
         /** By this check the caches are full and the JVM has compiled what it will. */
         private const val SETTLED = 4
         private const val MAX_HEAP_GROWTH = 20L
-        private const val MAX_RESIDENT_GROWTH = 60L
+
+        /** It goes up and down by up to 100 MB with the moment of the last collection. */
+        private const val MAX_RESIDENT_GROWTH = 120L
         private const val MAX_MORE_THREADS = 20L
         private const val MAX_MORE_CLASSES = 200L
 

@@ -24,8 +24,8 @@ The image's JVM options keep the process small and give memory back after a burs
 
 | | Before | Now |
 |---|---|---|
-| Resident memory after checks 4 to 12 | 763 to 799 MB | 535 to 605 MB |
-| After a quiet time | 793 MB (30 seconds) | 439 MB (10 minutes) |
+| Resident memory after checks 4 to 12 | 763 to 799 MB | 526 to 627 MB |
+| After a quiet time | 793 MB (30 seconds) | 445 MB (10 minutes) |
 
 About 175 MB of either is in use, most of it the result cache: its default `MIHON_CACHE_MAX_MB` of 64 counts results as they are sent, and they take about 150 MB in memory. Real extensions need more than the test ones, so expect higher numbers.
 
