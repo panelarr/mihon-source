@@ -79,14 +79,14 @@ class MemoryGrowthTest {
 
     private companion object {
         const val SERIES = 1000
-        const val WARM_UP = 3
+        const val WARM_UP = 10
         const val CHECKS = 10
         const val CACHE_BYTES = 1024L * 1024
         const val COLLECTIONS = 3
         const val BYTES_PER_KB = 1024
 
-        /** About 500 bytes for each of the 10,000 calls. */
-        const val MAX_GROWTH_KB = 5000L
+        /** About 70 bytes for each of the 10,000 calls. Warm by then, they leave about 250 KB. */
+        const val MAX_GROWTH_KB = 700L
         const val MAX_MORE_THREADS = 20
         const val MAX_MORE_CLASSES = 200
     }
