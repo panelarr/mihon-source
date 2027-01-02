@@ -48,13 +48,14 @@ internal object SolverCopy {
 
     /**
      * Whether the site answered the solver with an error object that may be about this page alone:
-     * neither it nor the status the solver reports refuses the caller.
+     * neither it nor the status the solver reports refuses the caller. The object's status can be
+     * in its own fields, or in the `error` or `errors` it has, as a number or as text.
      */
     fun isPageError(solution: Solution): Boolean {
         if (solution.status in CALLER_REFUSALS) return false
         val answer = solution.html?.let(BrowserViewer::rawText)?.takeIf(::isError) ?: return false
         val fields = Json.parseToJsonElement(answer).jsonObject
-        return STATUS_FIELDS.none { fields.number(it) in CALLER_REFUSALS }
+        return statusCodes(fields).none { it in CALLER_REFUSALS }
     }
 
     /** Whether [response] is an error object. */
@@ -130,6 +131,22 @@ internal object SolverCopy {
             STATUS_FIELDS.any { name -> fields.number(name)?.let { it == 0 || it in SUCCESS } == true } ||
             MESSAGE_FIELDS.any { fields.text(it) in SUCCESS_STATES }
 
+    /** The status codes [fields] gives for itself, and those of the `error` and `errors` it may have instead. */
+    private fun statusCodes(fields: Map<String, JsonElement>): List<Int> =
+        fields.filterKeys { it in STATUS_CODE_FIELDS }.values.mapNotNull(::codeOf) +
+            ERROR_FIELDS.flatMap { name -> fields[name]?.let(::errorCodes).orEmpty() }
+
+    /** The status codes of an error that is a plain number, text, an object or a list of them. */
+    private fun errorCodes(value: JsonElement): List<Int> =
+        when (value) {
+            is JsonObject -> statusCodes(value)
+            is JsonArray -> value.flatMap(::errorCodes)
+            is JsonPrimitive -> listOfNotNull(codeOf(value))
+        }
+
+    /** A status code as a number or as text, such as `"403"`. */
+    private fun codeOf(value: JsonElement): Int? = (value as? JsonPrimitive)?.intOrNull
+
     private fun Map<String, JsonElement>.number(name: String): Int? = (get(name) as? JsonPrimitive)?.intOrNull
 
     private fun Map<String, JsonElement>.text(name: String): String? = (get(name) as? JsonPrimitive)?.contentOrNull?.lowercase()
@@ -155,6 +172,7 @@ internal object SolverCopy {
     private val FAILED_STATES = setOf("error", "fail", "failed", "failure")
     private val SUCCESS_STATES = setOf("true", "ok", "success")
     private val STATUS_FIELDS = listOf("status", "statusCode", "code")
+    private val STATUS_CODE_FIELDS = setOf("status", "statusCode", "status_code", "code")
     private val SUCCESS_FIELDS = listOf("success", "ok")
     private val ERROR_FIELDS = listOf("error", "errors")
     private val MESSAGE_FIELDS = setOf("message", "msg", "detail", "reason")
