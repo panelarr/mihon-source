@@ -22,6 +22,10 @@ import kotlin.test.assertTrue
 
 /** What becomes of calls to a site's API, and of its pages, when the site's protection steps in. */
 class SolverApiCallsTest : SolverTestBase() {
+    private companion object {
+        const val CALLS_AT_A_TIME = 5
+    }
+
     @Test
     fun `an API that refuses a call is no challenge, whatever server it says it is`() {
         site = { refused() }
@@ -121,6 +125,216 @@ class SolverApiCallsTest : SolverTestBase() {
     }
 
     @Test
+    fun `a removed title at the start doesn't stop the others where only copies read JSON`() {
+        site = { challenge() }
+        page = { viewerPage(if (it == "/title/removed") REFUSAL else "[1]") }
+
+        assertFailsWith<ChallengeException> { call("/title/removed") }
+
+        assertEquals(Answer(200, "[1]"), call("/title/good"))
+        assertEquals(Answer(200, "[1]"), call("/title/other"))
+    }
+
+    @Test
+    fun `where no copy has worked, three titles with an error object pause the part`() {
+        site = { challenge() }
+
+        repeat(CALLS) { tryCall("/url/1") }
+        assertEquals(1, solved.size, "one title is asked once")
+
+        solved.clear()
+        repeat(CALLS) { tryCall("/part/$it") }
+        assertEquals(FEW, solved.size)
+
+        // While nothing works there, one is enough for the next pause.
+        repeat(2) { pause ->
+            time += SolverPauses.PAUSE.toNanos()
+            solved.clear()
+            repeat(CALLS) { tryCall("/part/$pause-$it") }
+            assertEquals(1, solved.size)
+        }
+    }
+
+    @Test
+    fun `a copy or a passed round lets error objects count to three again`() {
+        site = { challenge() }
+        for (worked in listOf("copy", "passed")) {
+            repeat(CALLS) { tryCall("/$worked/$it") }
+            time += SolverPauses.PAUSE.toNanos()
+            if (worked == "copy") {
+                // Said directly: a part with a working copy counts nothing at all.
+                networks.solverPauses.copyUsed(part(worked), "/good")
+                assertEquals(false, networks.solverPauses.isPaused(part(worked), "/new", copyWanted = false))
+            } else {
+                solverMessage = DETECTED
+                site = { if (cleared(it)) ok("in") else challenge() }
+                call("/elsewhere")
+                solverMessage = NOT_DETECTED
+                site = { challenge() }
+                network.jar().clear()
+                solved.clear()
+                repeat(CALLS) { tryCall("/$worked/after-$it") }
+                assertEquals(FEW, solved.size, worked)
+            }
+        }
+    }
+
+    @Test
+    fun `an error object that refuses the caller pauses the part at once`() {
+        site = { challenge() }
+        val refusals =
+            listOf(
+                200 to """{"status":403,"message":"no"}""",
+                200 to """{"code":429,"message":"slow down"}""",
+                200 to """{"statusCode":"401","message":"no"}""",
+                200 to """{"code":503,"message":"busy"}""",
+                403 to REFUSAL,
+                429 to REFUSAL,
+            )
+        refusals.forEachIndexed { index, (status, body) ->
+            solverStatus = status
+            page = { viewerPage(body) }
+            solved.clear()
+
+            repeat(CALLS) { tryCall("/part$index/$it") }
+
+            assertEquals(1, solved.size, "$status $body")
+        }
+    }
+
+    @Test
+    fun `a refusal written inside an error object pauses the part at once, as a status would`() {
+        site = { challenge() }
+        val refusals =
+            listOf(
+                """{"error":{"code":403,"message":"no"}}""",
+                """{"error":{"status":429,"message":"no"}}""",
+                """{"error":{"status":"401"}}""",
+                """{"errors":[{"status":"403"}]}""",
+                """{"errors":[{"status_code":503,"message":"busy"}]}""",
+                """{"error":403}""",
+                """{"error":"Too Many Requests","status_code":429}""",
+            )
+        refusals.forEachIndexed { index, body ->
+            page = { viewerPage(body) }
+            solved.clear()
+
+            repeat(CALLS) { tryCall("/refused$index/$it") }
+
+            assertEquals(1, solved.size, body)
+        }
+    }
+
+    @Test
+    fun `a removed title's error object in error or errors still counts to three`() {
+        site = { challenge() }
+        val removed =
+            listOf(
+                """{"error":{"code":404,"message":"gone"}}""",
+                """{"error":{"status":"404"}}""",
+                """{"errors":[{"status":"404"}]}""",
+                """{"error":404}""",
+                """{"error":"Not Found","status_code":404}""",
+            )
+        removed.forEachIndexed { index, body ->
+            page = { viewerPage(body) }
+            solved.clear()
+
+            repeat(CALLS) { tryCall("/removed$index/$it") }
+
+            assertEquals(FEW, solved.size, body)
+        }
+    }
+
+    @Test
+    fun `an error object beside a challenge the solver found starts no pause`() {
+        site = { challenge() }
+        solverMessage = DETECTED
+        page = { viewerPage("""{"error":{"code":404,"message":"gone"}}""") }
+
+        repeat(CALLS) { tryCall("/detected/$it") }
+
+        assertEquals(CALLS, solved.size)
+    }
+
+    @Test
+    fun `a title that answers with an error object is asked again where copies work`() {
+        site = { challenge() }
+        page = { viewerPage(if (it == "/title/removed") REFUSAL else "[1]") }
+        call("/title/good")
+        solved.clear()
+
+        repeat(CALLS_AT_A_TIME) { assertFailsWith<ChallengeException> { call("/title/removed") } }
+
+        assertEquals(CALLS_AT_A_TIME, solved.count { it == "/title/removed" })
+    }
+
+    @Test
+    fun `a copy that works still comes where the part got paused`() {
+        site = { challenge() }
+        page = { viewerPage("[1]") }
+        call("/title/1")
+        networks.solverPauses.foundNothing(part("title"))
+
+        assertEquals(Answer(200, "[1]"), call("/title/2"))
+    }
+
+    @Test
+    fun `a queued round that no copy is wanted for is skipped where the part got paused`() {
+        site = { challenge() }
+        page = { viewerPage("[1]") }
+        call("/title/1")
+        // Without the fallback a copy that worked before says nothing any more.
+        store.putSolver(solverSettings(asResponseFallback = false))
+        networks.configurationChanged()
+        val release = CountDownLatch(1)
+        beforeSolution = { if (it == "/hold") release.await(WAIT_SECONDS, TimeUnit.SECONDS) }
+        solved.clear()
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val holding =
+                executor.submit {
+                    val url = siteServer.url("/hold").toString()
+                    networks.solvers.solvePage(solverSettings(), url, siteServer.hostName, null, SolveWaiter({ false }, {}))
+                }
+            until { solved.size == 1 }
+            val queued = executor.submit<Throwable?> { runCatching { call("/title/2") }.exceptionOrNull() }
+            until { networks.solvers.queued() == 1 }
+            networks.solverPauses.foundNothing(part("title"))
+            release.countDown()
+            holding.get(WAIT_SECONDS, TimeUnit.SECONDS)
+
+            assertContains(queued.get(WAIT_SECONDS, TimeUnit.SECONDS)!!.message!!, "isn't asked again")
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+        assertEquals(listOf("/hold"), solved.toList())
+    }
+
+    @Test
+    fun `after a part's pause it takes a few new URLs to pause it again`() {
+        unknownRefusals().getValue("web-page")()
+        repeat(FEW) { tryCall("/title/$it") }
+        time += SolverPauses.PAUSE.toNanos()
+        solved.clear()
+
+        repeat(CALLS) { tryCall("/title/new-$it") }
+
+        assertEquals(FEW, solved.size)
+    }
+
+    private fun part(path: String) = SolverPauses.Part(SolverPauses.Site("s", solverSettings().url, null, siteServer.hostName), path)
+
+    private fun until(condition: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS)
+        while (!condition()) {
+            check(System.nanoTime() - deadline < 0) { "condition not met; solver was asked for $solved" }
+            Thread.sleep(POLL_MILLIS)
+        }
+    }
+
+    @Test
     fun `a call that accepts anything takes a web page from the solver`() {
         site = { challenge() }
         page = { "<p>fragment</p>" }
@@ -135,13 +349,15 @@ class SolverApiCallsTest : SolverTestBase() {
         site = { challenge() }
 
         assertFailsWith<ChallengeException> { call("/api/1") }
-        val again = assertFailsWith<ChallengeException> { call("/api/2") }
+        for (path in listOf("/api/1", "/api/2", "/api/3")) assertFailsWith<ChallengeException> { call(path) }
+        val again = assertFailsWith<ChallengeException> { call("/api/4") }
         assertContains(again.message!!, "isn't asked again")
         // Calls no copy could answer have their own pause.
         assertFailsWith<ChallengeException> { call("/api/1", configure = post) }
         val other = assertFailsWith<ChallengeException> { call("/other", configure = post) }
         assertContains(other.message!!, "isn't asked again")
-        assertEquals(listOf("/api/1", "/api/1"), solved.toList())
+        val asked = listOf("/api/1", "/api/2", "/api/3", "/api/1")
+        assertEquals(asked, solved.toList())
 
         // Calls the site lets through are sent directly all the while.
         site = { ok("direct") }
@@ -150,7 +366,7 @@ class SolverApiCallsTest : SolverTestBase() {
         site = { challenge() }
         time += SolverPauses.PAUSE.toNanos()
         assertFailsWith<ChallengeException> { call("/api/4") }
-        assertEquals(listOf("/api/1", "/api/1", "/api/4"), solved.toList())
+        assertEquals(asked + "/api/4", solved.toList())
     }
 
     @Test
@@ -184,7 +400,7 @@ class SolverApiCallsTest : SolverTestBase() {
         repeat(5) { assertFailsWith<ChallengeException> { call("/api/$it") } }
 
         assertEquals(200, call("/page/2").code)
-        assertEquals(listOf("/page/1", "/api/0", "/page/2"), solved.toList())
+        assertEquals(listOf("/page/1", "/api/0", "/api/1", "/api/2", "/page/2"), solved.toList())
     }
 
     @Test
@@ -195,9 +411,8 @@ class SolverApiCallsTest : SolverTestBase() {
         assertEquals(404, call("/api/1").code)
 
         page = { viewerPage(REFUSAL) }
-        assertFailsWith<ChallengeException> { call("/api/2") }
-        assertFailsWith<ChallengeException> { call("/api/3") }
-        assertEquals(listOf("/api/1", "/api/2"), solved.toList())
+        for (id in 2..5) assertFailsWith<ChallengeException> { call("/api/$id") }
+        assertEquals(listOf("/api/1", "/api/2", "/api/3", "/api/4"), solved.toList())
     }
 
     @Test
@@ -224,7 +439,7 @@ class SolverApiCallsTest : SolverTestBase() {
     @Test
     fun `a passed challenge ends the pauses of the site`() {
         site = { if (it.url.encodedPath == "/page" && cleared(it)) ok("in") else challenge() }
-        assertFailsWith<ChallengeException> { call("/api/1") }
+        repeat(FEW) { assertFailsWith<ChallengeException> { call("/api/before-$it") } }
 
         solverMessage = DETECTED
         assertEquals(Answer(200, "in"), call("/page"))
@@ -238,6 +453,10 @@ class SolverApiCallsTest : SolverTestBase() {
         val solving = CountDownLatch(1)
         val bothChallenged = CountDownLatch(2)
         val firstOver = CountDownLatch(1)
+        // One short of the pause, which the shared round then starts.
+        site = { challenge() }
+        repeat(FEW - 1) { tryCall("/api/before-$it") }
+        solved.clear()
         site = {
             if (it.url.encodedPath == "/api/2") {
                 if (cleared(it)) firstOver.await(WAIT_SECONDS, TimeUnit.SECONDS) else bothChallenged.countDown()
@@ -309,13 +528,12 @@ class SolverApiCallsTest : SolverTestBase() {
         page = { if ("/api/" in it) viewerPage(REFUSAL) else "<p>page</p>" }
 
         for (language in listOf("en", "pt-BR", "zh_Hans", "es-419", "fil")) {
-            assertFailsWith<ChallengeException> { call("/$language/api/1") }
-            assertFailsWith<ChallengeException> { call("/$language/api/2") }
+            for (id in 1..FEW + 1) assertFailsWith<ChallengeException> { call("/$language/api/$id") }
             assertEquals(200, call("/$language/title/1").code)
         }
 
-        assertEquals(10, solved.size)
-        assertTrue(solved.none { it.endsWith("/api/2") })
+        assertEquals(20, solved.size)
+        assertTrue(solved.none { it.endsWith("/api/4") })
     }
 
     @Test

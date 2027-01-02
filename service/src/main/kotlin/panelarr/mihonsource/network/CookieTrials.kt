@@ -48,17 +48,7 @@ internal class CookieTrials(
         cookies.associateBy(::key).forEach { (key, cookie) ->
             val current = present[key]
             val entry = held.getOrPut(key) { Held(current, jar.generation) }
-            // Not a solver's: what is there now, or that nothing is, is newer than any clearance that passed.
-            if (current !in entry.solved) {
-                entry.passed.clear()
-                entry.older += entry.solved.keys
-            }
-            if (current != null && current !in entry.solved) {
-                // Read under the jar's lock, so only a clear or import from now on makes it out of date.
-                entry.own = current
-                entry.agents = jar.agents.written(current).toMap()
-                entry.since = jar.generation
-            }
+            saw(entry, current)
             entry.rounds++
             entry.came(cookie)
         }
@@ -70,8 +60,10 @@ internal class CookieTrials(
         url: HttpUrl,
         cookies: List<Cookie>,
     ) = synchronized(jar) {
-        cookies.forEach { cookie ->
-            held[key(cookie)]?.let {
+        val present = jar.all().associateBy(::key)
+        cookies.associateBy(::key).forEach { (key, cookie) ->
+            held[key]?.let {
+                saw(it, present[key])
                 it.came(cookie)
                 it.passed += cookie
             }
@@ -122,6 +114,24 @@ internal class CookieTrials(
         } else if (current != null) {
             jar.removeIf { it == current }
         }
+    }
+
+    /**
+     * Looks at [current], what the jar has now before a solver's cookie goes over it. If it isn't
+     * a solver's, it, or that nothing is there, is newer than any clearance that passed.
+     */
+    private fun saw(
+        entry: Held,
+        current: Cookie?,
+    ) {
+        if (current in entry.solved) return
+        entry.passed.clear()
+        entry.older += entry.solved.keys
+        if (current == null) return
+        // Read under the jar's lock, so only a clear or import from now on makes it out of date.
+        entry.own = current
+        entry.agents = jar.agents.written(current).toMap()
+        entry.since = jar.generation
     }
 
     private fun Held.came(cookie: Cookie) {

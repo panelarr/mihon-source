@@ -98,11 +98,19 @@ abstract class SolverTestBase {
         return MockResponse.Builder().body(answer.toString()).build()
     }
 
-    protected val networks: SourceNetworks by lazy {
-        val store = FileIntegrationsStore(dir)
-        store.putSolver(
-            SolverSettings("s", "Solver", SolverSettings.Type.FLARESOLVERR, solverServer.url("/").toString(), asResponseFallback = true),
+    protected fun solverSettings(asResponseFallback: Boolean = true) =
+        SolverSettings(
+            "s",
+            "Solver",
+            SolverSettings.Type.FLARESOLVERR,
+            solverServer.url("/").toString(),
+            asResponseFallback = asResponseFallback,
         )
+
+    protected val store by lazy { FileIntegrationsStore(dir) }
+
+    protected val networks: SourceNetworks by lazy {
+        store.putSolver(solverSettings())
         store.putProfile(ProfileSettings(id = "p", name = "P", solverId = "s"))
         store.assign(1, "p")
         store.assign(2, "p")

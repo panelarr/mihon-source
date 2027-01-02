@@ -5,6 +5,7 @@ package panelarr.mihonsource.network
 import mockwebserver3.MockResponse
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -60,6 +61,33 @@ class SolverBurstTest : SolverTestBase() {
 
         assertTrue(failures.all { it is ChallengeException }, failures.toString())
         assertEquals(1, solved.size)
+    }
+
+    @Test
+    fun `a burst at an API that refuses everything costs three rounds`() {
+        val ended = AtomicInteger()
+        // The first request's retry is held until all the others have ended: what the next rounds
+        // find must not depend on how fast it says what it got.
+        site = {
+            if (cleared(it) && solved.firstOrNull() == it.url.encodedPath) until { ended.get() == BURST - 1 }
+            challenge()
+        }
+        val calls =
+            List(BURST) {
+                {
+                    try {
+                        call("/api/$it")
+                    } finally {
+                        ended.incrementAndGet()
+                    }
+                    Unit
+                }
+            }
+
+        val failures = atOnce(calls)
+
+        assertTrue(failures.all { it is ChallengeException }, failures.toString())
+        assertEquals(FEW, solved.size)
     }
 
     @Test
