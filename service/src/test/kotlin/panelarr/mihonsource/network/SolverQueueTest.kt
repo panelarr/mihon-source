@@ -337,6 +337,29 @@ class SolverQueueTest {
     }
 
     @Test
+    fun `a queued solve is skipped only when every request waiting for it is paused`() {
+        val failure = queuedFor(SolveWaiter({ false }, {}, isPaused = { true }), SolveWaiter({ false }, {}))
+
+        assertEquals(listOf(null, null), failure.map { it.exceptionOrNull() })
+        assertEquals(listOf("/x", "/b"), asked.toList())
+    }
+
+    @Test
+    fun `a request that gave up doesn't keep a paused solve in line`() {
+        // It gave up, but its own thread hasn't looked since, so it is still among those waiting.
+        lateinit var leaving: Thread
+        val gone =
+            SolveWaiter(
+                isGone = { Thread.currentThread() !== leaving },
+                keepLate = {},
+            )
+        val failures = queuedFor(gone, SolveWaiter({ false }, {}, isPaused = { true })) { leaving = it }
+
+        assertTrue(failures.all { it.exceptionOrNull() is SolverPausedException }, failures.toString())
+        assertEquals(listOf("/x"), asked.toList())
+    }
+
+    @Test
     fun `what a solve is judged to say is known before the next one in line starts`() {
         val settings = SolverSettings("s", "Solver", SolverSettings.Type.FLARESOLVERR, solver.url("/").toString())
         val judged = AtomicBoolean()
@@ -358,6 +381,33 @@ class SolverQueueTest {
         assertTrue(x.get(WAIT_SECONDS, TimeUnit.SECONDS).isSuccess)
         assertTrue(b.get(WAIT_SECONDS, TimeUnit.SECONDS).exceptionOrNull() is SolverPausedException)
         assertEquals(listOf("/x"), asked.toList())
+    }
+
+    /** How the requests of [waiters] end that share the solve of `/b`, queued behind a held one. */
+    private fun queuedFor(
+        vararg waiters: SolveWaiter,
+        onFirst: (Thread) -> Unit = {},
+    ): List<Result<Solution>> {
+        val settings = SolverSettings("s", "Solver", SolverSettings.Type.FLARESOLVERR, solver.url("/").toString())
+
+        fun solvePage(
+            path: String,
+            waiter: SolveWaiter,
+        ) = solvers.solvePage(settings, site.url(path).toString(), site.hostName, null, waiter)
+        hold("/x")
+        val x = executor.submit<Solution> { solvePage("/x", SolveWaiter({ false }, {})) }
+        eventually { asked.size == 1 }
+        val shared =
+            waiters.mapIndexed { index, waiter ->
+                executor
+                    .submit<Result<Solution>> {
+                        if (index == 0) onFirst(Thread.currentThread())
+                        runCatching { solvePage("/b", waiter) }
+                    }.also { eventually { solvers.waiting() == index + 2 } }
+            }
+        release("/x")
+        x.get(WAIT_SECONDS, TimeUnit.SECONDS)
+        return shared.map { it.get(WAIT_SECONDS, TimeUnit.SECONDS) }
     }
 
     @Test

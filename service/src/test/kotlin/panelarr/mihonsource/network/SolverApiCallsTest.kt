@@ -214,6 +214,61 @@ class SolverApiCallsTest : SolverTestBase() {
         assertEquals(CALLS_AT_A_TIME, solved.count { it == "/title/removed" })
     }
 
+    @Test
+    fun `a copy that works still comes where the part got paused`() {
+        site = { challenge() }
+        page = { viewerPage("[1]") }
+        call("/title/1")
+        networks.solverPauses.foundNothing(part("title"))
+
+        assertEquals(Answer(200, "[1]"), call("/title/2"))
+    }
+
+    @Test
+    fun `a queued round that no copy is wanted for is skipped where the part got paused`() {
+        site = { challenge() }
+        page = { viewerPage("[1]") }
+        call("/title/1")
+        // Without the fallback a copy that worked before says nothing any more.
+        store.putSolver(solverSettings(asResponseFallback = false))
+        networks.configurationChanged()
+        val release = CountDownLatch(1)
+        beforeSolution = { if (it == "/hold") release.await(WAIT_SECONDS, TimeUnit.SECONDS) }
+        solved.clear()
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val holding =
+                executor.submit {
+                    val url = siteServer.url("/hold").toString()
+                    networks.solvers.solvePage(solverSettings(), url, siteServer.hostName, null, SolveWaiter({ false }, {}))
+                }
+            until { solved.size == 1 }
+            val queued = executor.submit<Throwable?> { runCatching { call("/title/2") }.exceptionOrNull() }
+            until { networks.solvers.queued() == 1 }
+            networks.solverPauses.foundNothing(part("title"))
+            release.countDown()
+            holding.get(WAIT_SECONDS, TimeUnit.SECONDS)
+
+            assertContains(queued.get(WAIT_SECONDS, TimeUnit.SECONDS)!!.message!!, "isn't asked again")
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+        assertEquals(listOf("/hold"), solved.toList())
+    }
+
+    @Test
+    fun `after a part's pause it takes a few new URLs to pause it again`() {
+        unknownRefusals().getValue("web-page")()
+        repeat(FEW) { tryCall("/title/$it") }
+        time += SolverPauses.PAUSE.toNanos()
+        solved.clear()
+
+        repeat(CALLS) { tryCall("/title/new-$it") }
+
+        assertEquals(FEW, solved.size)
+    }
+
     private fun part(path: String) = SolverPauses.Part(SolverPauses.Site("s", solverSettings().url, null, siteServer.hostName), path)
 
     private fun until(condition: () -> Boolean) {

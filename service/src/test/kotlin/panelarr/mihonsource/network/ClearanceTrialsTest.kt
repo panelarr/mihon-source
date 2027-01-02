@@ -218,6 +218,16 @@ class ClearanceTrialsTest {
     }
 
     @Test
+    fun `a solver's cookie that comes again after the site renewed it can pass`() {
+        val first = trials.round("same", "a.${url.host}")
+        jar.saveFromResponse(url, listOf(session("renewed")))
+        val second = trials.round("same", "b.${url.host}")
+        trials.end(first.host, passed = false)
+        trials.end(second.host, passed = true)
+        assertEquals("same", session())
+    }
+
+    @Test
     fun `a request from before a clear that ends last leaves the clearance that passed`() {
         jar
         CookieClears.during {
