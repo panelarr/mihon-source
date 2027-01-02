@@ -13,6 +13,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -315,7 +316,13 @@ class BrowserChangeTest {
             service.app.browsers
                 .apply(null)
                 .join()
-            withTimeout(WAIT_MILLIS) { while (a.openConnections + b.openConnections > 0) delay(5) }
+            // A connection left behind is rare: say which browser still has one and what it did last.
+            // One that only ever "opened" was never used, so a connect outlived its browser.
+            withTimeoutOrNull(WAIT_MILLIS) { while (a.openConnections + b.openConnections > 0) delay(5) }
+                ?: fail(
+                    "connections left open (seed $seed). First browser: [${a.describeConnections()}], " +
+                        "second: [${b.describeConnections()}]",
+                )
             assertTrue(a.targets.isEmpty() && b.targets.isEmpty(), "tabs left open (seed $seed)")
         }
 
