@@ -337,6 +337,30 @@ class SolverQueueTest {
     }
 
     @Test
+    fun `what a solve is judged to say is known before the next one in line starts`() {
+        val settings = SolverSettings("s", "Solver", SolverSettings.Type.FLARESOLVERR, solver.url("/").toString())
+        val judged = AtomicBoolean()
+
+        fun solvePage(
+            path: String,
+            waiter: SolveWaiter,
+            judge: (Solution) -> Unit = {},
+        ) = executor.submit<Result<Solution>> {
+            runCatching { solvers.solvePage(settings, site.url(path).toString(), site.hostName, null, waiter, judge) }
+        }
+        hold("/x")
+        val x = solvePage("/x", SolveWaiter({ false }, {})) { judged.set(true) }
+        eventually { asked.size == 1 }
+        val b = solvePage("/b", SolveWaiter({ false }, {}, isPaused = judged::get))
+        eventually { solvers.queued() == 1 }
+        release("/x")
+
+        assertTrue(x.get(WAIT_SECONDS, TimeUnit.SECONDS).isSuccess)
+        assertTrue(b.get(WAIT_SECONDS, TimeUnit.SECONDS).exceptionOrNull() is SolverPausedException)
+        assertEquals(listOf("/x"), asked.toList())
+    }
+
+    @Test
     fun `the clearance of a solve nobody waited out is kept`() {
         val client = client()
         hold("/a")

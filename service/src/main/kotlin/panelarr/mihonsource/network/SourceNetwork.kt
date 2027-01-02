@@ -286,7 +286,13 @@ class SourceNetwork(
         val round = Round(call, solver, profile.proxy, part, url)
         val copyWanted = solver.asResponseFallback && copyable
         refusePaused(round, copyWanted)
-        val solution = solved(round, copyWanted) { networks.solvers.solve(solver, url, host, profile.proxy, it) }
+        val solution =
+            solved(round, copyWanted) { waiter ->
+                // Noted as the round ends, before the next one in line. Whether it counts is known after the retry.
+                networks.solvers.solve(solver, url, host, profile.proxy, waiter) {
+                    if (copyWanted && isPageError(it)) networks.solverPauses.mayBeErrorObject(round.part, round.url)
+                }
+            }
 
         clearances.begin(solution, request.url, jar())
         // Whether the clearance is worth keeping. Without an answer that can't be told.
@@ -301,6 +307,7 @@ class SourceNetwork(
             passed = !Challenges.isChallenge(retried) && (solution.challengeFound || !Challenges.isCandidate(retried))
             if (passed) networks.solverPauses.passed(round.part.site)
             if (!Challenges.isChallenge(retried)) {
+                networks.solverPauses.copyNotNeeded(round.part, round.url)
                 if (!passed) pause(round, solution, errorObject = SolverCopy.isError(retried))
                 LastAnswer.note(call, retried, LastAnswer.Way.AFTER_SOLVING)
                 return retried
@@ -334,6 +341,9 @@ class SourceNetwork(
         }
     }
 
+    /** Whether the round found no challenge and its copy is an error object that may be about one page. */
+    private fun isPageError(solution: Solution) = !solution.challengeFound && SolverCopy.isPageError(solution)
+
     private fun refusePaused(
         round: Round,
         copyWanted: Boolean,
@@ -364,7 +374,12 @@ class SourceNetwork(
                 solution
             } else {
                 refusePaused(round, copyWanted = true)
-                solved(round, copyWanted = true) { networks.solvers.solvePage(round.solver, url, round.part.site.host, round.proxy, it) }
+                // Noted as the round ends, so that the next one in line already knows.
+                solved(round, copyWanted = true) { waiter ->
+                    networks.solvers.solvePage(round.solver, url, round.part.site.host, round.proxy, waiter) {
+                        if (isPageError(it)) networks.solverPauses.errorObject(round.part, round.url)
+                    }
+                }
             }
         val problem = if (copyWanted) SolverCopy.problem(retry, own) else "the solver's own copy can't answer this request"
         if (problem == null) {
@@ -374,7 +389,13 @@ class SourceNetwork(
             return response
         }
         // Where no copy would be used, the round that left the request challenged says enough.
-        if (!own.challengeFound) pause(round, own, errorObject = !copyWanted || SolverCopy.isError(own))
+        if (!own.challengeFound) {
+            if (copyWanted && SolverCopy.isPageError(own)) {
+                networks.solverPauses.errorObject(round.part, round.url)
+            } else {
+                pause(round, own, errorObject = !copyWanted || SolverCopy.isError(own))
+            }
+        }
         val found = if (own.challengeFound) "" else " (it found no challenge)"
         throw ChallengeException("${round.part.site.host} still answers with an anti-bot challenge after asking the solver$found; $problem")
     }

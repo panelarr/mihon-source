@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Protocol
 import okhttp3.Request
@@ -44,6 +45,17 @@ internal object SolverCopy {
 
     /** Whether the site answered the solver with an error object. */
     fun isError(solution: Solution): Boolean = solution.html?.let(BrowserViewer::rawText)?.let(::isError) == true
+
+    /**
+     * Whether the site answered the solver with an error object that may be about this page alone:
+     * neither it nor the status the solver reports refuses the caller.
+     */
+    fun isPageError(solution: Solution): Boolean {
+        if (solution.status in CALLER_REFUSALS) return false
+        val answer = solution.html?.let(BrowserViewer::rawText)?.takeIf(::isError) ?: return false
+        val fields = Json.parseToJsonElement(answer).jsonObject
+        return STATUS_FIELDS.none { fields.number(it) in CALLER_REFUSALS }
+    }
 
     /** Whether [response] is an error object. */
     fun isError(response: Response): Boolean =
@@ -135,6 +147,9 @@ internal object SolverCopy {
     /** How much of a response is read to tell an error object; they are small. */
     private const val PEEK_BYTES = 64L * 1024
     private val SUCCESS = 200..299
+
+    /** Not logged in, forbidden, too many requests, unavailable: about whoever asks, not about one page. */
+    private val CALLER_REFUSALS = setOf(401, 403, 429, 503)
     private val ERRORS = 300..599
     private val FAILED_STATUSES = 400..599
     private val FAILED_STATES = setOf("error", "fail", "failed", "failure")

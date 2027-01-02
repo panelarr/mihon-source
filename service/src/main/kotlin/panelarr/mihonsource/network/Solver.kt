@@ -120,28 +120,38 @@ class SolverClient(
     /** Requests waiting for a solve. */
     internal fun waiting(): Int = inFlight.values.sumOf { it.waiters.size }
 
-    /** A solution with a clearance for [host]; its page may be for another URL than [url]. */
+    /**
+     * A solution with a clearance for [host]; its page may be for another URL than [url].
+     * [judge] is as for [solvePage].
+     */
     fun solve(
         solver: SolverSettings,
         url: String,
         host: String,
         proxy: EffectiveProfile.Proxy?,
         waiter: SolveWaiter,
+        judge: (Solution) -> Unit = {},
     ): Solution {
         val key = FlightKey(hostKey(solver, host), proxy, page = null)
-        return coalesced(key, solver, waiter) { request(solver, url, proxy) }
+        return coalesced(key, solver, waiter) { request(solver, url, proxy).also(judge) }
     }
 
-    /** A solution whose page is [url]'s. Requests for the same URL through the same proxy share it. */
+    /**
+     * A solution whose page is [url]'s. Requests for the same URL through the same proxy share it.
+     *
+     * [judge] is told the solution of a solve this call starts, before the host's next solve
+     * looks at whether it is still wanted.
+     */
     fun solvePage(
         solver: SolverSettings,
         url: String,
         host: String,
         proxy: EffectiveProfile.Proxy?,
         waiter: SolveWaiter,
+        judge: (Solution) -> Unit = {},
     ): Solution {
         val key = FlightKey(hostKey(solver, host), proxy, url)
-        return coalesced(key, solver, waiter) { request(solver, url, proxy) }
+        return coalesced(key, solver, waiter) { request(solver, url, proxy).also(judge) }
     }
 
     private fun hostKey(
