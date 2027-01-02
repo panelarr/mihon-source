@@ -321,9 +321,16 @@ class BrowserChangeTest {
             withTimeoutOrNull(WAIT_MILLIS) { while (a.openConnections + b.openConnections > 0) delay(5) }
                 ?: fail(
                     "connections left open (seed $seed). First browser: [${a.describeConnections()}], " +
-                        "second: [${b.describeConnections()}]",
+                        "second: [${b.describeConnections()}]\n" +
+                        "Threads, to see whether the client or the fake browser missed the close:\n${threads()}",
                 )
             assertTrue(a.targets.isEmpty() && b.targets.isEmpty(), "tabs left open (seed $seed)")
+        }
+
+    /** Every live thread's name and stack, for a connection left open: a client reader still running means the client missed the close. */
+    private fun threads(): String =
+        Thread.getAllStackTraces().entries.joinToString("\n") { (thread, frames) ->
+            "\"${thread.name}\" ${thread.state}\n" + frames.joinToString("") { "    at $it\n" }
         }
 
     private companion object {
