@@ -203,6 +203,61 @@ class SolverApiCallsTest : SolverTestBase() {
     }
 
     @Test
+    fun `a refusal written inside an error object pauses the part at once, as a status would`() {
+        site = { challenge() }
+        val refusals =
+            listOf(
+                """{"error":{"code":403,"message":"no"}}""",
+                """{"error":{"status":429,"message":"no"}}""",
+                """{"error":{"status":"401"}}""",
+                """{"errors":[{"status":"403"}]}""",
+                """{"errors":[{"status_code":503,"message":"busy"}]}""",
+                """{"error":403}""",
+                """{"error":"Too Many Requests","status_code":429}""",
+            )
+        refusals.forEachIndexed { index, body ->
+            page = { viewerPage(body) }
+            solved.clear()
+
+            repeat(CALLS) { tryCall("/refused$index/$it") }
+
+            assertEquals(1, solved.size, body)
+        }
+    }
+
+    @Test
+    fun `a removed title's error object in error or errors still counts to three`() {
+        site = { challenge() }
+        val removed =
+            listOf(
+                """{"error":{"code":404,"message":"gone"}}""",
+                """{"error":{"status":"404"}}""",
+                """{"errors":[{"status":"404"}]}""",
+                """{"error":404}""",
+                """{"error":"Not Found","status_code":404}""",
+            )
+        removed.forEachIndexed { index, body ->
+            page = { viewerPage(body) }
+            solved.clear()
+
+            repeat(CALLS) { tryCall("/removed$index/$it") }
+
+            assertEquals(FEW, solved.size, body)
+        }
+    }
+
+    @Test
+    fun `an error object beside a challenge the solver found starts no pause`() {
+        site = { challenge() }
+        solverMessage = DETECTED
+        page = { viewerPage("""{"error":{"code":404,"message":"gone"}}""") }
+
+        repeat(CALLS) { tryCall("/detected/$it") }
+
+        assertEquals(CALLS, solved.size)
+    }
+
+    @Test
     fun `a title that answers with an error object is asked again where copies work`() {
         site = { challenge() }
         page = { viewerPage(if (it == "/title/removed") REFUSAL else "[1]") }
