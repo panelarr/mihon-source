@@ -206,6 +206,18 @@ class ClearanceTrialsTest {
     }
 
     @Test
+    fun `a clearance from before the site renewed the cookie doesn't replace one that arrived late`() {
+        val first = trials.round("first", "a.${url.host}")
+        jar.saveFromResponse(url, listOf(session("renewed")))
+        val late = SolvedCookie("session", "late", ".${url.host}")
+        trials.keep(Solution("$url", "$url", 200, null, listOf(late), null, 0), url, jar)
+        val second = trials.round("failing", "b.${url.host}")
+        trials.end(second.host, passed = false)
+        trials.end(first.host, passed = true)
+        assertEquals("late", session())
+    }
+
+    @Test
     fun `a request from before a clear that ends last leaves the clearance that passed`() {
         jar
         CookieClears.during {
